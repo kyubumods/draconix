@@ -1,0 +1,4 @@
+[options.dev_commands]
+type = "bool"
+default = false
+description = "Turns on extra test commands for this mod, such as one that spawns a dragon. A server needs it too."

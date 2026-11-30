@@ -1,0 +1,9 @@
+# The cap of the hood's `base` connector: one stone block under the arch's floor.
+tags = ["cap"]
+weight = 0
+
+[[connector]]
+name = "seal"
+kind = "den"
+facing = "+z"
+at = [0, 0, 0]

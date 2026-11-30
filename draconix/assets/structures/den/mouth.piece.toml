@@ -1,0 +1,12 @@
+# The start: one block at the anchor, under the hood's floor. The hood, the hole, the chamber, the cave and the room are the
+# generator's (src/den/den.hpp), not pieces: a piece's box is carved to air, so a bigger one would cut a box out of the ground.
+# structgen grows only from a piece with a connector, so it has one under it, which the generator closes with `seal`.
+tags = ["entrance"]
+weight = 0
+max = 1
+
+[[connector]]
+name = "base"
+kind = "den"
+facing = "-z"
+at = [0, 0, 0]          # the anchor block: den.hpp (u 0, v 0, z 0)

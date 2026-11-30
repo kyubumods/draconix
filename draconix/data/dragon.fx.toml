@@ -1,0 +1,162 @@
+# The dragon's effects: particle emitters, shockwaves and pillars, in the Animator's rig format.
+
+[particles]
+block   = 11.63
+gravity = 30
+
+[[emitter]]
+name     = "flame_core"
+parent   = "head"
+steps    = [["translate", 0, 18, -4.5], ["rot_x", -18]]
+amount   = "root.pos.z"
+rate     = 220
+speed    = [31.5, 39.38]
+cone     = 5
+spreading = 0.4
+life     = [186.7, 280]
+size     = 0.22
+size_end = 0.5
+color    = [1, 0.97, 0.7]
+color_random = [1, 0.85, 0.3]
+color_end = [1, 0.45, 0.05]
+gravity  = false
+ground   = "stop"
+spin     = 90
+seed     = 1
+
+[[emitter]]
+name     = "flame_body"
+parent   = "head"
+steps    = [["translate", 0, 18, -4.5], ["rot_x", -18]]
+amount   = "root.pos.z"
+rate     = 170
+speed    = [23.62, 32.62]
+cone     = 11
+spreading = 0.7
+life     = [253.3, 400]
+size     = 0.3
+size_end = 0.75
+color    = [1, 0.6, 0.08]
+color_random = [1, 0.8, 0.15]
+color_end = [0.85, 0.2, 0.04]
+gravity  = false
+ground   = "stop"
+spin     = 120
+seed     = 2
+
+[[emitter]]
+name     = "embers"
+parent   = "head"
+steps    = [["translate", 0, 18, -4.5], ["rot_x", -18]]
+amount   = "root.pos.z"
+rate     = 40
+speed    = [24.75, 39.38]
+cone     = 18
+spreading = 1.5
+life     = [400, 666.7]
+size     = 0.1
+color    = [1, 0.9, 0.4]
+color_random = [1, 0.55, 0.1]
+gravity  = true
+ground   = "stop"
+spin     = 200
+seed     = 3
+
+[[emitter]]
+name     = "debris"
+parent   = "ground"
+steps    = [["translate", 0.00, 15.00, 0.30], ["rot_x", 90]]
+at       = "strike"
+for_ms   = 60
+rate     = 2200
+step_ms  = 16
+speed    = [10, 19]
+cone_min = 35
+cone     = 68
+offset   = [0.5, 3]
+spreading = 1
+life     = [1000, 1500]
+size     = 0.35
+size_end = 0.08
+color    = [0.4, 0.31, 0.22]
+color_random = [0.56, 0.45, 0.32]
+color_end = [0.36, 0.3, 0.24]
+gravity  = true
+ground   = "stop"
+spin     = 400
+seed     = 11
+
+[[emitter]]
+name     = "ground_dust"
+parent   = "ground"
+steps    = [["translate", 0.00, -4.20, 0.30], ["rot_x", 90]]
+at       = "slam"
+for_ms   = 120
+rate     = 1500
+step_ms  = 16
+speed    = [8, 15]
+cone_min = 74
+cone     = 87
+offset   = [1.5, 3.5]
+spreading = 0.6
+life     = [500, 900]
+size     = 0.25
+size_end = 0.6
+color    = [0.72, 0.66, 0.55]
+color_random = [0.85, 0.8, 0.7]
+color_end = [0.3, 0.3, 0.32]
+gravity  = false
+ground   = "stop"
+spin     = 90
+seed     = 12
+
+[[shockwave]]
+name     = "ring_strike"
+parent   = "ground"
+steps    = [["translate", 0.00, 15.00, 0.30], ["rot_x", 90]]
+at       = "strike"
+inner_radius = 1.5
+thickness = 1.4
+expansion = 0.45
+life_ticks = 34
+fade_on_tick = 12
+fade_speed = 0.045
+color    = [0.93, 0.86, 0.7, 0.7]
+
+[[shockwave]]
+name     = "ring_slam"
+parent   = "ground"
+steps    = [["translate", 0.00, -4.20, 0.30], ["rot_x", 90]]
+at       = "slam"
+inner_radius = 1
+thickness = 0.5
+expansion = 0.8
+life_ticks = 26
+fade_on_tick = 8
+fade_speed = 0.055
+color    = [1, 0.97, 0.9, 0.75]
+
+[[pillars]]
+name     = "pillars"
+parent   = "ground"
+steps    = [["translate", 0.00, 15.00, 0.30], ["rot_x", 90]]
+at       = "strike"
+count    = 20
+radius   = [3.5, 14]
+clear    = [-2.8, -12.8, 2.8, 6.8]
+wave     = 60
+delay    = [0, 30]
+width    = [1, 2]
+height   = [1.6, 3.6]
+stones   = [2, 4]
+rubble   = [1, 4]
+taper    = 0.6
+cell     = 0.15
+lean     = 14
+turn     = 45
+rise_ms  = 110
+hold_ms  = [550, 1050]
+sink_ms  = 420
+color    = [0.22, 0.19, 0.18]
+color_random = [0.17, 0.15, 0.16]
+seed     = 23
