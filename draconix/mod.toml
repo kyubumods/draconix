@@ -1,11 +1,11 @@
 id = "draconix"
 name = "Draconix"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["Penchev"]
 kyubu = "^1.6"
 sides = ["client", "server"]
 gate = true
-description = "A dragon boss that sleeps until players come near, fights with a bite, fire and a leap, and goes back to sleep when left alone."
+description = "Delve into the exciting world of dragons."
 
 [dependencies]
 emtweaks = "^0.1.4"
