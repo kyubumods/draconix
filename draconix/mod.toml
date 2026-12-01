@@ -1,6 +1,6 @@
 id = "draconix"
 name = "Draconix"
-version = "0.2.2"
+version = "0.3.0"
 authors = ["Penchev"]
 kyubu = "^1.6"
 sides = ["client", "server"]

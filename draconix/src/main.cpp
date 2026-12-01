@@ -2809,11 +2809,10 @@ struct Draconix {
         m.info("draconix: dragon pet %lld head model %d -> %d (the HUD frame)", (long long)id, int(now), int(want));
     }
 
-    // ---- the rider's side (the client): the rule, the rider's flags, getting off. The pet's side is pet_ridden.
+    // ---- the rider's side (the client): the rule, the mount, getting off. The pet's side is pet_ridden.
     int64_t ride_pet_id = 0;           // the pet the game last asked the rule about (the local player's companion)
     dragon::pet::RideWatch ride_watch;
     float ride_off_wait = 0.0f;        // R was let go while riding: the rider gets off when this runs out (kRideOffDelayS)
-    bool ride_disarmed = false;        // this mod set the flag on the player
 
     // ---- the flight, on the rider's client. The step runs at gravityStartSite: the game has applied its speed cap, so a velocity written here is the one
     // flown, and the `flying` flag keeps the height through the gravity that follows. Forward and side come from the push the game makes of its movement keys, which leaves out a chat box; Space and Shift from input.key.
@@ -3116,7 +3115,8 @@ struct Draconix {
         if (dragon::pet::dismount_key(ride_watch, k->vk, k->down != 0, k->repeat != 0)) ride_off_wait = dragon::pet::kRideOffDelayS;
     }
 
-    // Each frame: is the player riding; a rider is disarmed (no attack, no ability); R, or the death of the pet, gets them off.
+    // Each frame: is the player riding; R, or the death of the pet, gets them off. The game's own way off is kept: an attack ends the ride, as
+    // on any mount, so a rider may fight and finds themselves on their feet.
     // The rider stays on the dragon's back through every clip: the seat's place in the pose being drawn, against its place in `idle`, where the seat height
     // (ride_drop) is right. The flight clips lift the chest about 40 voxels above that. No body yet: the game's seat.
     void ride_seat_follow(KyubuCreature pet, int level, float rider_yaw) {
@@ -3132,7 +3132,6 @@ struct Draconix {
         KyubuCreature me = 0;
         if (m.creature_player(me) != KY_OK || !me) {
             ride_watch = dragon::pet::RideWatch{};
-            ride_disarmed = false;
             ride_flight = dragon::pet::RideFlight{};
             ride_leave = false;
             ride_landed_off = false;
@@ -3162,13 +3161,16 @@ struct Draconix {
         dragon::pet::ride_watch_step(ride_watch, riding, float(dt));
         KyubuCreatureInfo info = {};
         if (m.creature_get(me, info) != KY_OK) return;
-        if (riding != was) m.info("draconix: the player %s the Dragon pet", riding ? "rides" : "got off");
-        if (riding && !(info.flags & KY_CREATURE_DISARMED)) {
-            const KyubuResult r = m.creature_set_flags(me, info.flags | KY_CREATURE_DISARMED);
-            if (r == KY_OK) ride_disarmed = true;
-        } else if (!riding && ride_disarmed) {
-            if (info.flags & KY_CREATURE_DISARMED) m.creature_set_flags(me, info.flags & ~uint32_t(KY_CREATURE_DISARMED));
-            ride_disarmed = false;
+        // The mount is the player's companion, which the game names in its info.
+        KyubuCreature pet = 0;
+        KyubuCreatureInfo pi = {};
+        const bool have_pet = info.pet_id != 0 && info.pet_id != info.id && m.creature_find(info.pet_id, pet) == KY_OK &&
+                              m.creature_get(pet, pi) == KY_OK;
+        const bool on_dragon = riding && have_pet && pi.entity_type == uint32_t(dragon::kEntityTypeDragon);
+        if (riding != was) {
+            if (!riding) m.info("draconix: the player got off the pet");
+            else if (on_dragon) m.info("draconix: the player rides the Dragon pet");
+            else m.info("draconix: the player rides the game's pet");
         }
         if (!riding) {
             ride_off_wait = 0.0f;
@@ -3185,16 +3187,18 @@ struct Draconix {
             ride_landed_off = false;
             off = true;
         }
-        KyubuCreature pc = 0;
-        KyubuCreatureInfo pi = {};
-        const bool have_pet = ride_pet_id != 0 && m.creature_find(ride_pet_id, pc) == KY_OK && m.creature_get(pc, pi) == KY_OK;
-        if (have_pet) g_ride_drop = dragon::pet::ride_seat_drop(dragon::pet::scale_at(pi.level, tuning.pet_scale), tuning.ride_drop);
-        const bool on_dragon = have_pet && pi.entity_type == uint32_t(dragon::kEntityTypeDragon);
-        g_ridden_pet = on_dragon ? uint32_t(uint64_t(ride_pet_id)) : 0;
-        g_dragon_rider = on_dragon ? uint32_t(uint64_t(info.id)) : 0;
-        if (on_dragon) ride_seat_follow(pc, pi.level, info.body_yaw);
-        else ride_seat_set(0.0f, 0.0f, 0.0f);
-        if (have_pet && dragon::pet::ride_ends(pi.hp)) {
+        ride_pet_id = on_dragon ? info.pet_id : 0;
+        if (on_dragon) {
+            g_ride_drop = dragon::pet::ride_seat_drop(dragon::pet::scale_at(pi.level, tuning.pet_scale), tuning.ride_drop);
+            g_ridden_pet = uint32_t(uint64_t(info.pet_id));
+            g_dragon_rider = uint32_t(uint64_t(info.id));
+            ride_seat_follow(pet, pi.level, info.body_yaw);
+        } else {
+            g_ridden_pet = 0;
+            g_dragon_rider = 0;
+            ride_seat_set(0.0f, 0.0f, 0.0f);
+        }
+        if (on_dragon && dragon::pet::ride_ends(pi.hp)) {
             m.info("draconix: the ridden pet died: the rider gets off");
             off = true;
         }
