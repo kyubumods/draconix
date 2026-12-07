@@ -65,12 +65,14 @@ struct SpawnRequest {
 };
 static_assert(sizeof(SpawnRequest) == 40, "SpawnRequest layout");
 
-// The server side's reply: the spawned creature's game id.
+// The server side's reply: the spawned creature's game id, and the hp it is at full (a client's copy of the dragon can be made again
+// in the middle of a fight, and it must not take the hp it first sees for the full one: the health bar would read full).
 struct SpawnReply {
     int64_t id;
     uint8_t variant;
     uint8_t ok;
-    uint8_t reserved[6];
+    uint8_t reserved[2];
+    float full_hp;
 };
 static_assert(sizeof(SpawnReply) == 16, "SpawnReply layout");
 

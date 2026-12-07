@@ -113,7 +113,9 @@ struct ServerWalk {
     // The first tick the creature is in the map: the creature stands on the ground, its z is the rig's z 0 (a spawn height kept as a
     // lift would float or bury it). have_ground: the World is up (ground may be called).
     template <class GroundAt>
-    void place(const int64_t pos[3], float yaw, bool have_ground, GroundAt& ground) {
+    // `scan_up`: blocks over the creature the ground is looked for from. The default 30 finds the surface for a creature low in the terrain, but
+    // under a roof (a den's cave) it takes the roof's top: a creature that stands in the open there asks for less.
+    void place(const int64_t pos[3], float yaw, bool have_ground, GroundAt& ground, float scan_up = 30.0f) {
         placed = true;
         ox = double(pos[0]) / 65536.0;
         oy = double(pos[1]) / 65536.0;
@@ -124,7 +126,7 @@ struct ServerWalk {
         st.z = float(cz);
         put_on(st, st.z);
         if (have_ground) {
-            const Ground g = ground(ox, oy, float(cz) + 30.0f, 70);
+            const Ground g = ground(ox, oy, float(cz) + scan_up, 70);
             lift = g.ok ? cz - double(g.top) : 0.0;
             if (g.ok) st.z = st.h = g.top;
         }

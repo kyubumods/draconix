@@ -110,6 +110,8 @@ public:
     MusicOut& operator=(const MusicOut&) = delete;
     // Reads the track and opens the device. False and why() when either fails (the mod then goes on silent).
     bool open(const std::string& track_path);
+    // The same, on the track's bytes (a zip mod's assets are not on disk): `name` is for the log.
+    bool open_memory(const void* data, size_t size, const std::string& name);
     bool ok() const;
     const std::string& why() const { return why_; }
     // Sets the voice's volume (0 to 1 or more); starts the track when it rises from 0 and pauses it at 0 (the place is kept).

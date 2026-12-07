@@ -480,6 +480,13 @@ struct Plan {
 
 namespace detail {
 
+// The room's shape, as a distance squared from its centre in units of its radii: 1 on its own surface. du2 is the horizontal share
+// (u and v together, squared), dz the height share over its centre. Under the centre it is an ellipsoid (the floor cuts it there). Over the
+// centre it is rounder-cornered like a cylinder with a domed lid: sqrt(du2^2 + dz^4) in place of du2 + dz^2, so the walls rise near
+// straight and the roof stays high out to the edge. (An ellipsoid's roof was 17 blocks over the floor at 0.95 of the radius, too low for
+// the dragon, about 27 now: a roof closing on the floor kept it from the room's edge.)
+inline float room_d2(float du2, float dz) { return dz > 0.0f ? std::sqrt(du2 * du2 + dz * dz * dz * dz) : du2 + dz * dz; }
+
 // Inside the room's (or the chamber's) noisy wall, for a cell in the band between the two ellipsoids (d2: its ellipsoid distance
 // squared).
 inline bool room_edge(float d2, float big, float small) {
@@ -491,7 +498,7 @@ inline bool room_edge(float d2, float big, float small) {
 inline bool in_room(const Plan& p, int u, int v, int z) {
     if (z <= p.floor_at(u, v)) return false;
     const float du = (float(u) - p.cu) / p.rx, dv = (float(v) - p.cv) / p.ry, dz = (float(z) - p.cz) / p.rz;
-    const float d2 = du * du + dv * dv + dz * dz;
+    const float d2 = room_d2(du * du + dv * dv, dz);
     const float lo = 1.0f - kWallNoise, hi = 1.0f + kWallNoise;
     if (d2 < lo * lo) return true;
     if (d2 >= hi * hi) return false;
@@ -901,7 +908,7 @@ inline Plan make_layout(int32_t ax, int32_t ay, int32_t az) {
                         gz = p.rz * m + float(kShell) + kRoomClear;
             auto in_room_box = [&](float u, float v, float z, float pad) {
                 const float du = (u - cu) / (gu + pad), dv = (v - cv) / (gv + pad), dz = (z - p.cz) / (gz + pad);
-                return du * du + dv * dv + dz * dz < 1.0f;
+                return room_d2(du * du + dv * dv, dz) < 1.0f;   // the room's shape (room_d2); the hole's and the chamber's are ellipsoids too, kept clear of it
             };
             for (int z = -kHoleDepth; z <= 0; z += 3)
                 if (in_room_box(0.0f, hole_axis_v(float(z)), float(z), kHoleRadius * kHoleStretch)) return true;
@@ -1279,15 +1286,16 @@ inline Plan make_plan(int32_t ax, int32_t ay, int32_t az) {
         for (int u = p.u0; u < p.u0 + p.nu; ++u) {
             const float du = (float(u) - p.cu) / p.rx, dv = (float(v) - p.cv) / p.ry, duv = du * du + dv * dv;
             if (duv >= hi * hi) continue;
-            const float zr = p.rz * std::sqrt(hi * hi - duv);
+            const float zr = p.rz * std::sqrt(hi * hi - duv);                          // under the centre: the ellipsoid's
+            const float zu = p.rz * std::sqrt(std::sqrt(hi * hi * hi * hi - duv * duv));   // over it: room_d2's
             const int fa = p.floor_at(u, v);
             const int za = std::max(fa + 1, int(std::floor(p.cz - zr)) - 1);
-            const int zb = std::min(p.z0 + p.nz - 1, int(std::ceil(p.cz + zr)) + 1);
+            const int zb = std::min(p.z0 + p.nz - 1, int(std::ceil(p.cz + zu)) + 1);
             bool floor_cut = false, blended = false;
             Field::Column big, small;
             const float lo = 1.0f - kWallNoise;
             for (int z = za; z <= zb; ++z) {   // in_room, with the wall noise blended once for the column
-                const float dz = (float(z) - p.cz) / p.rz, d2 = duv + dz * dz;
+                const float dz = (float(z) - p.cz) / p.rz, d2 = room_d2(duv, dz);
                 if (d2 >= hi * hi) continue;
                 if (d2 >= lo * lo) {
                     if (!blended) {

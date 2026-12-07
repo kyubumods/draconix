@@ -50,9 +50,15 @@ bool MusicOut::open(const std::string& path) {
         return false;
     }
     const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return open_memory(bytes.data(), bytes.size(), path);
+}
+
+bool MusicOut::open_memory(const void* data, size_t size, const std::string& name) {
+    close();
+    const std::vector<uint8_t> bytes(static_cast<const uint8_t*>(data), static_cast<const uint8_t*>(data) + size);
     impl_->track = decode_track(bytes);
     if (!impl_->track.ok) {
-        why_ = path + ": " + impl_->track.error;
+        why_ = name + ": " + impl_->track.error;
         return false;
     }
     const Track& t = impl_->track;

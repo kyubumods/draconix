@@ -35,7 +35,8 @@ if(KYUBU_BUILD_TESTS)
   add_executable(draconix_tests ${DRAGON_TESTS} ${DRAGON_FX_SOURCES} ${CMAKE_CURRENT_SOURCE_DIR}/draconix/src/legs.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/draconix/src/music_decode.cpp ${CMAKE_SOURCE_DIR}/loader/src/game/creature_body_core.cpp)
   target_include_directories(draconix_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/draconix/src ${TP}/doctest ${TP}/stb_vorbis
-    ${CMAKE_SOURCE_DIR}/loader/src/game ${CMAKE_SOURCE_DIR}/tools/animator ${EMTWEAKS_DIR}/emtweaks/api ${EMTWEAKS_DIR}/emtweaks/src)
+    ${CMAKE_SOURCE_DIR}/loader/src/game ${CMAKE_SOURCE_DIR}/tools/animator ${EMTWEAKS_DIR}/emtweaks/api ${EMTWEAKS_DIR}/emtweaks/src
+    ${CMAKE_SOURCE_DIR}/sdk/include)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(draconix_tests PRIVATE -msse2 -mfpmath=sse)   # as the mod builds
   endif()

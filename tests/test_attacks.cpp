@@ -534,3 +534,27 @@ TEST_CASE("attacks: the damage stat follows the level, not the health") {
     CHECK(taken > 1000.0f);
     CHECK(taken < 1300.0f);
 }
+
+namespace {
+KyubuResult KYUBU_CALL no_such_file(KyubuModHandle, const char*, void*, uint32_t, uint32_t*) { return KY_E_NOT_FOUND; }
+}  // namespace
+
+TEST_CASE("pose: a missing rig leaves the poser not ready, with the cause") {
+    // a zip mod whose package has no data/dragon.rig.toml (the 12-01 failure: the file read from a folder that is not there)
+    KyubuApi api = {};
+    api.read_package_file = &no_such_file;
+    dragon::Files files;
+    files.api = &api;
+    files.dir = "no-such-folder";
+    pose::Poser p;
+    CHECK_FALSE(p.ready());
+    CHECK_FALSE(p.load(files, kBossScale));
+    CHECK_FALSE(p.ready());
+    CHECK(p.error.find("dragon.rig.toml") != std::string::npos);
+    // the same without the API: the module folder only
+    pose::Poser q;
+    CHECK_FALSE(q.load(std::string("no-such-folder"), kBossScale));
+    CHECK_FALSE(q.ready());
+    // the real folder builds it
+    CHECK(poser().ready());
+}

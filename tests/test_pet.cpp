@@ -4,6 +4,7 @@
 
 #include <cmath>
 
+#include "walk.hpp"
 #include "egg/growth.hpp"
 #include "egg/pet.hpp"
 #include "egg/ride.hpp"
@@ -902,4 +903,32 @@ TEST_CASE("placing: a pet whose scan starts inside terrain, far from its owner, 
     CHECK(own_place_lost(1, 0.0f, 0.0f, -120.0f));   // world entry: the pet at height 0, its owner on the surface
     CHECK_FALSE(own_place_lost(0, 0.0f, 0.0f, -120.0f));   // open over it: the scan finds the real ground
     CHECK_FALSE(own_place_lost(1, 3.0f, 0.0f, 0.0f));   // under a roof beside its owner: it stays where it is
+
+    // a pet the game put in rock, or far above/below its owner (a den's cave under the hill): put beside the owner at once
+    CHECK(own_place_buried(1, 0.0f));
+    CHECK(own_place_buried(0, 40.0f));
+    CHECK(own_place_buried(0, -40.0f));
+    CHECK_FALSE(own_place_buried(0, 3.0f));    // open air beside its owner
+    CHECK_FALSE(own_place_buried(2, -2.0f));   // water
+    CHECK_FALSE(own_place_buried(-1, 0.0f));   // column not loaded: nothing known, it waits for its zone
+}
+
+TEST_CASE("placing: in a cave the ground is the floor under the creature, not the roof's top over the scan") {
+    // a floor at 38 under a roof whose top is at 74: a scan from over 74 reads the roof, a scan from 3 over the creature the floor
+    struct Cave {
+        Ground operator()(double, double, float zfrom, int) const {
+            Ground g;
+            g.ok = true;
+            g.top = zfrom > 45.0f ? 74.0f : 38.0f;
+            return g;
+        }
+    } cave;
+    const int64_t at[3] = {0, 0, int64_t(39.1 * 65536.0)};
+    walk::ServerWalk far;
+    far.place(at, 0.0f, true, cave);   // the default scan: 30 over it
+    CHECK(far.st.z == doctest::Approx(74.0f));
+    walk::ServerWalk near;
+    near.place(at, 0.0f, true, cave, 3.0f);
+    CHECK(near.st.z == doctest::Approx(38.0f));
+    CHECK(near.lift == doctest::Approx(1.1).epsilon(0.01));
 }

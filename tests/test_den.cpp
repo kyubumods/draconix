@@ -145,6 +145,29 @@ TEST_CASE("den: the room's cut is in_room's, cell by cell") {
     }
 }
 
+TEST_CASE("den: the room's roof stays high toward its walls (more a cylinder than an ellipsoid)") {
+    // At 0.8 of the radius the wall's noise (it starts at 1 - kWallNoise = 0.85 of the shape's distance) cuts nothing short up to the
+    // height where room_d2 reaches 0.85: (0.85^4 - 0.8^4)^(1/4) = 0.58 rz over the centre, 0.88 rz over the floor. (An ellipsoid:
+    // 0.29 rz over the centre, 0.59 rz over the floor.)
+    for (const auto& a : anchors()) {
+        const Plan p = make_plan(a[0], a[1], a[2]);
+        CAPTURE(a[0]);
+        int tested = 0;
+        for (int k = 0; k < 16; ++k) {
+            const float t = 2.0f * 3.14159265f * float(k) / 16.0f, ct = std::cos(t), st = std::sin(t);
+            const int u = int(std::lround(p.cu + 0.8f * p.rx * ct)), v = int(std::lround(p.cv + 0.8f * p.ry * st));
+            if (p.tun_lo[p.col(u, v)] != kNone) continue;   // the cave
+            const int fa = p.floor_at(u, v);
+            int top = fa;
+            for (int z = fa + 1; z < p.z0 + p.nz; ++z)
+                if (detail::in_room(p, u, v, z)) top = z;
+            CHECK(float(top - fa) >= 0.85f * p.rz);
+            ++tested;
+        }
+        CHECK(tested >= 8);
+    }
+}
+
 TEST_CASE("den: pillars stand at about half the radius, round, solid to the roof, with room to stand behind them") {
     for (const auto& a : anchors()) {
         const Plan p = make_plan(a[0], a[1], a[2]);

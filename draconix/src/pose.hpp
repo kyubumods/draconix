@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "creature_body_core.h"
+#include "files.hpp"
 #include "look.hpp"
 #include "rig.h"
 #include "tuning.hpp"
@@ -29,30 +30,36 @@ struct Poser {
     bool lowered = false;
     std::string error;
 
-    // Reads the rig, the clips and the pieces' sizes from the mod's folder. False, with `error`, when the body cannot be built.
-    bool load(const std::string& dir, float scale_) {
+    // Reads the rig, the clips and the pieces' sizes from `files` (the package first: a zip mod's data is not on disk).
+    // False, with `error`, when the body cannot be built.
+    bool load(const Files& files, float scale_) {
         scale = scale_;
-        rig_text = walk::lowered_rig(walk::slurp(dir + "/data/dragon.rig.toml"), float(walk::kStandLift / double(kBossScale)), lowered);   // the same voxels at any scale: the ground is a place of the rig
+        const std::string rig = files.text("data/dragon.rig.toml");
+        if (rig.empty()) {
+            error = "data/dragon.rig.toml was not read";
+            return false;
+        }
+        rig_text = walk::lowered_rig(rig, float(walk::kStandLift / double(kBossScale)), lowered);   // the same voxels at any scale: the ground is a place of the rig
         std::vector<kb::PieceSpec> ps;
         for (const auto& [node, file] : walk::rig_models(rig_text)) {
             kb::PieceSpec p;
             p.node = node;
-            if (!walk::cub_size(dir + "/assets/models/db-" + file, p.size)) {
+            if (!files.cub_size("assets/models/db-" + file, p.size)) {
                 error = "cannot read assets/models/db-" + file;
                 return false;
             }
             ps.push_back(p);
         }
         std::vector<kb::ClipSpec> cs;
-        for (const char* c : walk::kClips) cs.push_back({c, walk::slurp(dir + "/data/" + c + ".anim.toml")});
-        clip_pack = walk::slurp(dir + "/data/dragon.clips.kbin");
+        for (const char* c : walk::kClips) cs.push_back({c, files.text(std::string("data/") + c + ".anim.toml")});
+        clip_pack = files.text("data/dragon.clips.kbin");
         kb::DefineResult d = kb::define("dragon", rig_text, cs, ps, clip_pack.data(), clip_pack.size());
         if (!d.def) {
             error = d.error;
             return false;
         }
         def = d.def;
-        const std::string fx_text = walk::slurp(dir + "/data/dragon.fx.toml");
+        const std::string fx_text = files.text("data/dragon.fx.toml");
         if (!fx_text.empty()) {
             kanimator::RigLoad r = kanimator::parse_rig(rig_text + "\n" + fx_text, "dragon.fx.toml");
             has_fx = r.ok && r.rig.nodes.size() == def->rig.nodes.size();
@@ -65,6 +72,17 @@ struct Poser {
             else error = r.errors.empty() ? "dragon.fx.toml does not fit the rig" : "dragon.fx.toml: " + r.errors[0].message;
         }
         return true;
+    }
+
+    // True once load() has built the body. A dragon (boss, den, pet, egg) is made only when this holds: without the body the brain
+    // has no hit volumes, so a creature made anyway attacks and hurts nobody.
+    bool ready() const { return def != nullptr; }
+
+    // A folder mod, or the unit tests on the source folder: no package.
+    bool load(const std::string& folder, float scale_) {
+        Files f;
+        f.dir = folder;
+        return load(f, scale_);
     }
 
     float duration_ms(const char* clip) const {

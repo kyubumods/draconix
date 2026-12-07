@@ -27,6 +27,7 @@ constexpr float kMaxStep = 0.75f;       // blocks a tick, whatever the speed: a 
 constexpr float kLostBeyond = 200.0f;   // the last resort: farther than this (its owner travelled or respawned) it is put beside them at once
 constexpr float kCutOffBeyond = 16.0f;  // the last resort: nearer than this it never teleports, it waits for its owner
 constexpr float kCutOffS = 20.0f;       // ...farther, this long without getting closer to its owner and it is put beside them
+constexpr float kBuriedAbove = 24.0f;   // a pet this far above or below its owner when it is placed is not where they are: put beside them
 constexpr float kCutOffGain = 1.0f;     // blocks toward its owner that count as getting closer
 constexpr float kGallopEndSpeed = 1.0f; // blocks a second: it falls back to a walk only once it has nearly stopped (the walk's braking would be too weak)
 constexpr float kStopSpeed = 0.3f;      // blocks a second: slower than this, inside kStopWithin, it stands
@@ -196,6 +197,13 @@ inline bool open_kind(int kind) { return kind == 0 || kind == 2 || kind == 8; }
 // So it is on world entry, where the pet is still at height 0 after the game has put its owner on the surface.
 inline bool own_place_lost(int scan_start_kind, float dx, float dy, float dz) {
     return !open_kind(scan_start_kind) && dx * dx + dy * dy + dz * dz > kCutOffBeyond * kCutOffBeyond;
+}
+
+// A pet the game put inside terrain (its own block is solid, or it is high over its owner under a roof: a den's cave under the hill): it
+// is not seen, so it is put beside its owner at once, whatever the distance. `own_kind` is the block kind at the pet's place, `dz` its height
+// over the owner.
+inline bool own_place_buried(int own_kind, float dz) {
+    return (own_kind >= 0 && !open_kind(own_kind)) || dz > kBuriedAbove || dz < -kBuriedAbove;
 }
 
 // The hp after `dt` seconds of the game's regeneration; `max_hp` is the creature's own (Creature::maxHp). Never above the max, none for a
