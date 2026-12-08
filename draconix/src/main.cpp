@@ -1,6 +1,6 @@
-// draconix: the dragon boss. The client side registers the 26 piece models, defines the body (rig and
-// clips in data/), takes the console command and asks the server side over a channel; the server side spawns the game's Dragon
-// creature, asleep, and tells the client its id; the client then attaches the body to it.
+// draconix: the dragon boss. Its creatures are kinds of the mod's own (kinds.hpp, mod.toml): both sides register the piece models
+// and define the bodies (rig and clips in data/) as the mod loads, and the loader draws a kind's body on its creatures. The client
+// side takes the console command and asks the server side over a channel; the server side spawns the creature, asleep.
 //
 // Server side, every tick: the brain (brain.hpp) reads the players and the dragon's threat map and gives the order for the
 // steering on the baked walk clips (move.hpp), the clip the body plays and the moments of the attacks; the hits are
@@ -60,6 +60,7 @@
 #include "steer.hpp"
 #include "tuning.hpp"
 #include "walk.hpp"
+#include "kinds.hpp"
 
 namespace {
 
@@ -68,9 +69,9 @@ namespace look = dragon::look;
 namespace brain = dragon::brain;
 namespace attacks = dragon::attacks;
 namespace state = dragon::state;
+namespace kinds = dragon::kinds;
 
 constexpr const char* kSpawnChannel = "draconix:spawn";
-constexpr const char* kSpawnedChannel = "draconix:spawned";
 constexpr const char* kWalkChannel = "draconix:walk";
 // A bite or slam on a joined player. On Server.exe the game only passes the hit on to the player's client (cube::World::applyHit
 // returns early for a player without a local one), which takes the hit's damage and stun itself but never its direction. So the
@@ -199,17 +200,18 @@ using dragon::walk::rig_models;
 using dragon::walk::slurp;
 
 // The seat: the game's draw of a rider asks rider_offset(out, race) for a correction to the seat (0x413CA8, the only caller; its z adds to the
-// height mount box x 0.75). It is zero for the Dragon, which would put the rider on top of the wings. The hook lowers it by g_ride_drop blocks,
+// height mount box x 0.75). It is zero for a dragon pet, which would put the rider on top of the wings. The hook lowers it by g_ride_drop blocks,
 // which ride_frame keeps for the pet being ridden. The draw thread reads it, the frame thread writes it: one float.
 struct RideVec3 { float x, y, z; };
 using RideOffsetFn = RideVec3*(*)(RideVec3*, int32_t);
 RideOffsetFn g_rider_offset_next = nullptr;
+volatile uint32_t g_pet_type[2] = {0, 0};   // the pet kinds' type numbers in this world (0: none yet); refresh_numbers writes them
 volatile float g_ride_drop = 0.0f;
 volatile float g_ride_seat[3] = {0.0f, 0.0f, 0.0f};   // how far the clip has moved the seat from its place at rest (ride_seat_follow), on the rider's axes
 
 RideVec3* rider_offset_hook(RideVec3* out, int32_t race) {
     RideVec3* r = g_rider_offset_next ? g_rider_offset_next(out, race) : out;
-    if (r && race == int32_t(dragon::kEntityTypeDragon)) {
+    if (r && race != 0 && (uint32_t(race) == g_pet_type[0] || uint32_t(race) == g_pet_type[1])) {
         r->x += g_ride_seat[0];
         r->y += g_ride_seat[1];
         r->z += g_ride_seat[2] - g_ride_drop;
@@ -273,36 +275,26 @@ struct Draconix {
     look::Params look_params;
 
     // ---- client
-    // The bodies: 0 and 1 the boss's (red, black: by dragon::Variant), 2 and 3 the pet's (the half-size dragon, data/pet.rig.toml:
-    // the boss's rig with pieces of half the voxels drawn twice as large). The pet's clips, gait and scale are the boss's.
-    // Body 4 is the red boss's: the same pieces in a darker red (db-dark-*.cub). Body 0 keeps the bright red, which the
-    // companion's full-detail body wears.
+    // The bodies the mod attaches by hand, for a pet that has grown: 0 and 1 the full-detail ones (red, black), 2 and 3 the pet's
+    // (the half-size dragon, data/pet.rig.toml: the boss's rig with pieces of half the voxels drawn twice as large). The pet's clips,
+    // gait and scale are the boss's. 4 is the red boss's: the same pieces in a darker red (db-dark-*.cub); 0 keeps the bright red,
+    // which the companion's full-detail body wears. A kind's own body goes on by itself (mod.toml).
     static constexpr int kBodies = 5;
     static constexpr int kPetBody = 2;
     static constexpr int kDarkBody = 4;
-    static uint8_t boss_body(uint8_t variant) { return variant ? variant : uint8_t(kDarkBody); }
     KyubuBody body[kBodies] = {0, 0, 0, 0, 0};
-    bool defined[kBodies] = {false, false, false, false, false};
-    std::vector<uint32_t> body_slots[kBodies];   // the model slots each body was defined with: a world's id map can renumber them
     std::string pet_rig_text;                    // data/pet.rig.toml; empty: the pet wears the boss's body
     uint8_t pet_body(uint8_t variant) const { return pet_rig_text.empty() ? variant : uint8_t(kPetBody + variant); }
     // The body a pet of this level wears: the half-detail pet body, and from level 80 the boss's own body (the same rig, joints and clips; the
     // scale is the pet's, so it is the same size with twice the voxels).
     uint8_t pet_body_at(uint8_t variant, int level) const { return dragon::pet::detailed(level) ? variant : pet_body(variant); }
     const std::string& rig_of_body(int b) const { return b >= kPetBody && b < kDarkBody && !pet_rig_text.empty() ? pet_rig_text : poser.rig_text; }
-    struct Pending {
-        int64_t id;
-        uint8_t variant;
-        int frames = 0;
-        float full_hp = 0;   // the server side's word for its full hp (0: not told)
-    };
-    static constexpr int kPendingFrames = 1800;   // about 30 s; a den's dragon still near is announced again
-    std::vector<Pending> pending;   // dragons the server spawned, not yet seen in this side's World
     std::unique_ptr<dragon::fx::Fx> fx;
 
-    // a dragon wearing the body: what the server side last told, the speed the game shows, the look-at.
+    // a dragon seen here: what the server side last told, the speed the game shows, the look-at.
     struct ClientDragon {
         int64_t id = 0;
+        KyubuCreature h = 0;            // the copy of the creature seen last: the game can make it again under the same id
         uint8_t variant = 0;            // dragon::Variant
         state::StateMsg st = {};
         bool has_state = false;
@@ -323,7 +315,7 @@ struct Draconix {
         std::string snd_clip;           // the clip of last frame and its time then: the sounds between the two times are played
         float snd_ms = 0;
         float hp = 0, hp_most = 0;      // last frame's hp and the most seen (its full hp), for the groan
-        float full_hp = 0;              // the server side's word for its full hp (the announcement): a copy made again mid-fight keeps it
+        float full_hp = 0;              // its full hp as the game computes it from the creature's own fields (a copy made again mid-fight too)
         float groan_wait = 0;
         uint32_t bar = 0;               // its health bar in BossBar (0 for none)
         uint32_t bites_heard = 0;       // the server side's landed-bite count the chomp was played for
@@ -335,13 +327,11 @@ struct Draconix {
     dragon::music::MusicOut music_out;   // the fight's music (music.hpp): not a sound of the world, the same volume anywhere in the fight
     dragon::music::Fader music_fade;
     bool music_want = false;             // this frame: some dragon calls for it at the local player
-    std::vector<state::StateMsg> told;  // states told for dragons not wearing the body yet
+    std::vector<state::StateMsg> told;  // the latest states of dragons not seen here yet
 
-    // ---- server: every dragon the mod spawned. reply_to is the connection to tell the id to once the creature is in the map (the
-    // step after creature_spawn), -1 when told.
+    // ---- server: every dragon the mod spawned.
     struct Walker {
         KyubuCreature h = 0;
-        int64_t reply_to = -1;
         uint8_t variant = 0;
         dragon::walk::ServerWalk walk;   // origin (the dragon's home), place and state (walk.hpp)
         move::Mover mover;               // the baked gaits' steering (move.hpp)
@@ -368,7 +358,6 @@ struct Draconix {
         double since_told = 0;           // seconds
         brain::State logged_state = brain::State::Sleeping;
         int den = -1;                    // its entry in den_dragons, -1 for a dragon made by command
-        double announce = 0;             // seconds to the next telling of every client (a late joiner hears of it too)
         bool room = false;               // it lies in a den's room: the room bounds its fight (brain Params::room)
         double room_wx = 0, room_wy = 0; // the room's centre, world blocks (params.room_cx, room_cy follow the walk's origin)
         double room_z0 = 0, room_z1 = 0; // its height band (den.hpp room_band): a player over the roof or under the floor is out of the room
@@ -404,6 +393,7 @@ struct Draconix {
     std::vector<std::array<int32_t, 3>> den_listed;   // the anchors of the last `den list`, in its order (`den visit`)
     // `dragon walk`, `dragon back` and `dragon stop`, for testing: while `manual` the brain is off and every dragon obeys
     bool manual = false;
+    bool hold_states = false;            // `dragon state hold`: no state goes to the clients (they show the kinds' default clips)
     enum class Drive { None, Goto, Back } drive = Drive::None;
     move::Gait drive_gait = move::Gait::Walk;
     double goal[2] = {0, 0};
@@ -458,10 +448,18 @@ struct Draconix {
             m.on("sim.world_step", [this](KyubuEvent&) { world_step(); });
             m.on("lifecycle.world_exit", [this](KyubuEvent&) { natural_world_exit(); });
             m.on("creature.pet_built", [this](KyubuEvent& e) { pet_built(e); });
+            m.on("lifecycle.register", [this](KyubuEvent&) {
+                register_models();
+                define_bodies();
+            });
             m.info("draconix: server side ready");
             return;
         }
-        m.on("lifecycle.register", [this](KyubuEvent&) { register_models(); });
+        m.on("lifecycle.register", [this](KyubuEvent&) {
+            register_models();
+            define_eggs();
+            define_bodies();
+        });
         m.on("asset.models_loaded", [this](KyubuEvent&) { find_pile_models(); });
         m.on("lifecycle.world_exit", [this](KyubuEvent&) {
             coins_clear();
@@ -473,21 +471,18 @@ struct Draconix {
             player_logged = false;
             find_pile_models();
             // world_enter comes from another thread: the game calls need the game thread
-            m.api()->run_on_main_thread(m.handle(), &Draconix::prepare_bodies_task, this);
             if (draw_registered) return;
             m.api()->run_on_main_thread(m.handle(), &Draconix::register_draw_task, this);
         });
         m.on("registry.remapped", [this](KyubuEvent&) { find_pile_models(); });
-        m.api()->channel_register(m.handle(), kSpawnedChannel, KY_SIDE_CLIENT, &Draconix::on_spawned, this);
         m.api()->channel_register(m.handle(), state::kChannel, KY_SIDE_CLIENT, &Draconix::on_state, this);
         m.api()->channel_register(m.handle(), dragon::slam_circle::kChannel, KY_SIDE_CLIENT, &Draconix::on_circles, this);
         m.api()->channel_register(m.handle(), dragon::egg::kStateChannel, KY_SIDE_CLIENT, &Draconix::on_egg_state, this);
         m.api()->channel_register(m.handle(), dragon::egg::kHatchChannel, KY_SIDE_CLIENT, &Draconix::on_egg_hatch, this);
         m.api()->channel_register(m.handle(), dragon::pet::kChannel, KY_SIDE_CLIENT, &Draconix::on_pet_state, this);
         m.api()->channel_register(m.handle(), kStruckChannel, KY_SIDE_CLIENT, &Draconix::on_struck, this);
-        {   // The local player may ride a Dragon pet of level 50 or more (the game's Pet Riding skill is still needed), and R gets off
-            const KyubuResult rr = m.pet_ride_rule(int32_t(dragon::kEntityTypeDragon), &Draconix::on_ride_rule, this);
-            m.info("draconix: ride rule for the Dragon pet (from level %d) -> %d", tuning.ride_level, int(rr));
+        {   // The local player may ride a dragon pet of level 50 or more (the game's Pet Riding skill is still needed), and R gets off.
+            // The rule itself is set by refresh_numbers, once the pet kinds' type numbers are known.
             m.on("input.key", [this](KyubuEvent& e) { ride_key(e); });
             m.on("window.focus", [this](KyubuEvent& e) {
                 if (e.data && e.data_size >= sizeof(KyubuWindowFocusData) && !static_cast<const KyubuWindowFocusData*>(e.data)->active)
@@ -550,7 +545,7 @@ struct Draconix {
             }
         }
         m.api()->register_command(m.handle(), "draconix:dragon",
-                                  "dragon spawn [red|black] [level] [wake <n>] | walk|gallop <dx> <dy> | back [blocks] | stop | brain on|off | only bite|flame|leap|all | hurt [percent] | egg [chance] | egg give [red|black] | egg use [red|black] | tp <dx> <dy> | tp to <blocks> | ground <label> <count> | pets [label]",
+                                  "dragon spawn [red|black] [level] [wake <n>] | walk|gallop <dx> <dy> | back [blocks] | stop | state hold|send | brain on|off | only bite|flame|leap|all | hurt [percent] | egg [chance] | egg give [red|black] | egg use [red|black] | tp <dx> <dy> | tp to <blocks> | ground <label> <count> | pets [label]",
                                   &Draconix::on_command, this);
         m.api()->register_command(m.handle(), kDenId, "den [list] | go | dragon [red|black] [level] | visit <n> [room]: the dens near you",
                                   &Draconix::on_den_command, this);
@@ -563,10 +558,10 @@ struct Draconix {
             else m.warn("draconix: no boss music (%s)", music_out.why().c_str());
         }
         m.on("frame.begin", [this](KyubuEvent& e) {
+            refresh_numbers();
             player_seen_frame();
             struck_frame();
-            bodies_frame();
-            attach_pending();
+            dragons_scan();
             body_frame(e);
             circles_frame(float(frame_dt(e)));
             egg_frame(frame_dt(e));
@@ -579,6 +574,35 @@ struct Draconix {
         });
         m.info("draconix: client side ready, mod dir %s, scale %.3f", dir.c_str(), tuning.scale);
     }
+
+    // ---- the kinds' type numbers in this world. A world's id map, or a server's table that arrives after the join, can move them, so
+    // they are read again each frame (client) and tick (server). Game thread.
+    kinds::Numbers numbers;
+    void refresh_numbers() {
+        kinds::Numbers now;
+        KyubuCreatureKind k = {};
+        k.size = sizeof k;
+        for (uint32_t i = 0; m.creature_kind_list(i, k) == KY_OK; ++i) {
+            const kinds::Kind which = kinds::kind_of_id(k.id);
+            if (which != kinds::Kind::None) now.n[size_t(which)] = k.number;
+        }
+        if (now == numbers) return;
+        const kinds::Numbers was = numbers;
+        numbers = now;
+        m.info("draconix: creature types: dragon %u, black dragon %u, pet %u, black pet %u, egg %u, black egg %u", unsigned(now.n[0]),
+               unsigned(now.n[1]), unsigned(now.n[2]), unsigned(now.n[3]), unsigned(now.n[4]), unsigned(now.n[5]));
+        if (m.side() != KY_SIDE_CLIENT) return;
+        for (uint8_t v = 0; v < 2; ++v)
+            if (was.of(kinds::pet_of(v))) m.pet_ride_rule(int32_t(was.of(kinds::pet_of(v))), nullptr, nullptr);
+        for (uint8_t v = 0; v < 2; ++v) {
+            const uint32_t type = numbers.of(kinds::pet_of(v));
+            g_pet_type[v] = type;
+            if (!type) continue;
+            const KyubuResult r = m.pet_ride_rule(int32_t(type), &Draconix::on_ride_rule, this);
+            m.info("draconix: ride rule for the Dragon pet (type %u, from level %d) -> %d", unsigned(type), tuning.ride_level, int(r));
+        }
+    }
+    kinds::Kind kind_of(const KyubuCreatureInfo& info) const { return numbers.kind(info.entity_type); }
 
     // Once per world, a log line where the local player first stands. A joined client enters its world before the server has placed
     // the player (its z still 0), so the line waits for a z.
@@ -797,37 +821,27 @@ struct Draconix {
             const KyubuResult r = m.add_model(dragon::den::pile_id(i), dragon::den::kPileFiles[i]);
             if (r != KY_OK && r != KY_E_DUPLICATE) ++bad;
         }
-        m.info("draconix: models registered (red and black dragons, %d coin piles), %d refused", dragon::den::kPileCount, bad);
-        define_eggs();
-        define_pet_items();
+        for (const char* e : {dragon::egg::kModelRed, dragon::egg::kModelBlack}) {
+            const KyubuResult r = m.add_model(e, e == dragon::egg::kModelRed ? dragon::egg::kFileRed : dragon::egg::kFileBlack);
+            if (r != KY_OK && r != KY_E_DUPLICATE) ++bad;
+        }
+        m.info("draconix: models registered (red and black dragons, eggs, %d coin piles), %d refused", dragon::den::kPileCount, bad);
     }
 
     // The egg items' names and models (client side: Cube.exe names and draws items). The game's consumable `sub_type`s 64
-    // and 65 are free; the loader refuses a key the game names itself.
+    // and 65 are free; the loader refuses a key the game names itself. The pet items need nothing: the loader names a kind's.
     void define_eggs() {
         namespace egg = dragon::egg;
-        const struct { int sub; const char* name; const char* model; const char* file; } eggs[] = {
-            {egg::kSubRed, egg::kNameRed, egg::kModelRed, egg::kFileRed},
-            {egg::kSubBlack, egg::kNameBlack, egg::kModelBlack, egg::kFileBlack},
+        const struct { int sub; const char* name; const char* model; } eggs[] = {
+            {egg::kSubRed, egg::kNameRed, egg::kModelRed},
+            {egg::kSubBlack, egg::kNameBlack, egg::kModelBlack},
         };
         for (const auto& e : eggs) {
-            const KyubuResult mr = m.add_model(e.model, e.file);
             const KyubuResult ir = m.item_define(egg::kItemType, e.sub, egg::kMaterial, e.name, e.model);
-            if ((mr != KY_OK && mr != KY_E_DUPLICATE) || ir != KY_OK) m.warn("draconix: egg item %s: model %d, item_define %d", e.name, int(mr), int(ir));
+            if (ir != KY_OK) m.warn("draconix: egg item %s: item_define %d", e.name, int(ir));
             else m.info("draconix: egg item %s defined (1/%d)", e.name, e.sub);
             const KyubuResult ur = m.item_on_use(egg::kItemType, e.sub, egg::kMaterial, &Draconix::on_egg_use, this);
             if (ur != KY_OK) m.warn("draconix: egg item %s: item_on_use %d", e.name, int(ur));
-        }
-    }
-
-    // The pet items' names. The game writes "Pet: " before the name; no model, so the bag draws the game's pet box.
-    void define_pet_items() {
-        namespace egg = dragon::egg;
-        for (int v = 0; v < 2; ++v) {
-            const char* name = v ? egg::kPetNameBlack : egg::kPetNameRed;
-            const KyubuResult r = m.item_define(egg::kPetType, egg::kPetSubType, v, name, nullptr);
-            if (r != KY_OK) m.warn("draconix: pet item %s: item_define %d", name, int(r));
-            else m.info("draconix: pet item %s defined", name);
         }
     }
 
@@ -1045,88 +1059,32 @@ struct Draconix {
         }
     }
 
-    // The bodies are defined on a worker thread while the world loads, not when the first dragon appears. A world's id map can renumber
-    // the models, so a body is defined again only when the slots of its pieces have changed. Game thread, except the job itself.
-    struct BodyJob {
-        uint8_t variant = 0;
-        std::vector<uint32_t> slots;
-        std::future<KyubuBody> result;
-    };
-    BodyJob body_job;
-    bool bodies_wanted = false;
-
-    static void KYUBU_CALL prepare_bodies_task(void* user) { static_cast<Draconix*>(user)->prepare_bodies(); }
-    void prepare_bodies() {
-        bodies_wanted = true;
-        for (int v = 0; v < kBodies; ++v)
-            if (defined[v] && !body[v]) defined[v] = false;   // one that failed gets another try in each world
+    // The bodies, defined by model ids as the mod loads, on both sides: nothing of the game is read, the loader binds them to a world's
+    // models, and a body it cannot make refuses the mod (the kinds' bodies, mod.toml).
+    KyubuBody egg_body[2] = {0, 0};
+    void define_bodies() {
+        for (int b = 0; b < kBodies; ++b) body[b] = define_body(uint8_t(b));
+        for (uint8_t v = 0; v < 2; ++v) egg_body[v] = define_egg_body(v);
     }
 
-    std::vector<uint32_t> piece_slots(const std::vector<std::pair<std::string, std::string>>& models, int b) const {
-        std::vector<uint32_t> slots;
-        slots.reserve(models.size());
+    KyubuBody define_body(uint8_t variant) const {
+        const auto models = rig_models(rig_of_body(variant));
+        std::vector<std::string> ids, names, texts;
+        ids.reserve(models.size());
         for (const auto& [node, file] : models) {
             (void)node;
-            slots.push_back(m.model_slot(id_of(body_piece_file(file, b)).c_str()));
+            ids.push_back(id_of(body_piece_file(file, variant)));
         }
-        return slots;
-    }
-
-    // Takes a finished job, then starts the next body that needs one.
-    void bodies_frame() {
-        if (body_job.result.valid()) {
-            if (body_job.result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-            const uint8_t v = body_job.variant;
-            body[v] = body_job.result.get();
-            body_slots[v] = std::move(body_job.slots);
-            defined[v] = true;
-        }
-        if (!bodies_wanted || !posed) return;
-        std::vector<std::pair<std::string, std::string>> models[kBodies];
-        std::vector<uint32_t> slots[kBodies];
-        for (uint8_t v = 0; v < kBodies; ++v) {
-            models[v] = rig_models(rig_of_body(v));
-            slots[v] = piece_slots(models[v], v);
-            if (defined[v] && slots[v] != body_slots[v]) defined[v] = false, body[v] = 0;
-        }
-        for (uint8_t v = 0; v < kBodies; ++v) {
-            if (defined[v]) continue;
-            if (v >= kPetBody && v < kDarkBody && pet_rig_text.empty()) continue;   // the pet wears the boss's body
-            body_job.variant = v;
-            body_job.slots = slots[v];
-            std::vector<std::string> nodes;
-            nodes.reserve(models[v].size());
-            for (const auto& [node, file] : models[v]) {
-                (void)file;
-                nodes.push_back(node);
-            }
-            body_job.result = std::async(std::launch::async, [this, v, nodes = std::move(nodes), piece = slots[v]] { return define_body(v, nodes, piece); });
-            return;
-        }
-        bodies_wanted = false;
-    }
-
-    // 1: being made, 0: ready, -1: this body cannot be made.
-    int body_state(uint8_t variant) {
-        if (!posed) return -1;
-        if (body_job.result.valid() && body_job.variant == variant) return 1;
-        if (!defined[variant]) {
-            bodies_wanted = true;
-            return 1;
-        }
-        return body[variant] ? 0 : -1;
-    }
-
-    // On the worker thread: reads only what does not change once the mod is up (the rig text, the pack, the mod's files).
-    KyubuBody define_body(uint8_t variant, const std::vector<std::string>& nodes, const std::vector<uint32_t>& slots) const {
-        std::vector<std::string> names, texts;
         for (const char* c : kClips) {
             names.push_back(c);
             texts.push_back(files.text(std::string("data/") + c + ".anim.toml"));
         }
         std::vector<KyubuBodyPiece> pieces;
-        pieces.reserve(nodes.size());
-        for (size_t i = 0; i < nodes.size(); ++i) pieces.push_back({nodes[i].c_str(), slots[i]});
+        std::vector<const char*> piece_models;
+        for (size_t i = 0; i < models.size(); ++i) {
+            pieces.push_back({models[i].first.c_str(), 0});
+            piece_models.push_back(ids[i].c_str());
+        }
         std::vector<KyubuBodyClip> clips;
         for (size_t i = 0; i < names.size(); ++i) clips.push_back({names[i].c_str(), texts[i].c_str()});
         KyubuBodyDesc d = {};
@@ -1135,16 +1093,38 @@ struct Draconix {
         d.rig_text = rig_of_body(variant).c_str();
         d.piece_count = uint32_t(pieces.size());
         d.pieces = pieces.data();
+        d.piece_models = piece_models.data();
         d.clip_count = uint32_t(clips.size());
         d.clips = clips.data();
         d.clip_pack = poser.clip_pack.data();
         d.clip_pack_size = uint32_t(poser.clip_pack.size());
+        return define(d);
+    }
+
+    // The one-piece body of an egg colour.
+    KyubuBody define_egg_body(uint8_t v) const {
+        const std::string rig = dragon::egg::rig_text(v ? dragon::egg::kFileBlack : dragon::egg::kFileRed);
+        const KyubuBodyPiece piece = {"egg_m", 0};
+        const char* const model = v ? dragon::egg::kModelBlack : dragon::egg::kModelRed;
+        const KyubuBodyClip clip = {"still", dragon::egg::clip_text()};
+        KyubuBodyDesc d = {};
+        d.name = kinds::kBodies[size_t(kinds::egg_of(v))];
+        d.rig_text = rig.c_str();
+        d.piece_count = 1;
+        d.pieces = &piece;
+        d.piece_models = &model;
+        d.clip_count = 1;
+        d.clips = &clip;
+        return define(d);
+    }
+
+    KyubuBody define(const KyubuBodyDesc& d) const {
         char why[512] = {};
         KyubuBody out = 0;
         const auto t0 = std::chrono::steady_clock::now();
         const KyubuResult r = m.body_define(d, &out, why, sizeof why);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        m.info("draconix: body_define %s -> %d (%u pieces, %u clips, %.1f ms) %s", d.name, int(r), unsigned(pieces.size()), unsigned(clips.size()), ms, why);
+        m.info("draconix: body_define %s -> %d (%u pieces, %u clips, %.1f ms) %s", d.name, int(r), unsigned(d.piece_count), unsigned(d.clip_count), ms, why);
         return r == KY_OK ? out : 0;
     }
 
@@ -1229,7 +1209,6 @@ struct Draconix {
     static constexpr int kNaturalTries = 40;             // half a second apart, for a zone that is still loading
     static constexpr double kNaturalNear = 170.0;        // blocks: well inside the game's 220
     static constexpr double kNaturalKillRange = 200.0;   // blocks: a dragon gone with a player this near was killed, not despawned
-    static constexpr double kAnnounceS = 1.0;            // how often the clients are told of a natural dragon (a late joiner hears it)
     std::mutex natural_mu;
     std::vector<NaturalDragon> natural_queue;
     std::vector<std::array<int32_t, 3>> natural_anchors;   // the dens whose dragon is recorded
@@ -1458,7 +1437,8 @@ struct Draconix {
     void pet_built(KyubuEvent& e) {
         if (!e.data || e.data_size < sizeof(KyubuPetBuiltData)) return;
         const auto* d = static_cast<const KyubuPetBuiltData*>(e.data);
-        if (!dragon::egg::is_dragon_pet_item(d->item.type, d->item.sub_type)) {   // a swap to another pet rebuilds the same creature under the same id
+        refresh_numbers();
+        if (!dragon::egg::is_dragon_pet_item(d->item.type, d->item.sub_type, numbers)) {   // a swap to another pet rebuilds the same creature under the same id
             for (size_t i = 0; i < pet_walkers.size(); ++i)
                 if (pet_walkers[i].id == d->creature_id) {
                     pet_release(i, d->creature);
@@ -1477,7 +1457,7 @@ struct Draconix {
                 pw->id = d->creature_id;
             }
             pw->owner = d->owner_id;
-            pw->colour = dragon::pet::colour_of_material(int(d->item.material));
+            pw->colour = kinds::variant_of(numbers.kind(d->item.sub_type));
             pw->walk.placed = false;
             pw->mover = move::Mover{};
             pw->follow = dragon::pet::Follow{};
@@ -2004,6 +1984,7 @@ struct Draconix {
     // The state for the clients, on a change and four times a second.
     void pet_tell(PetWalker& w, const state::StateMsg& msg, float dt) {
         w.since_told += dt;
+        if (hold_states) return;
         if (!w.told_any || state::changed(w.told, msg) || w.since_told >= state::kResendS) {
             m.send(dragon::pet::kChannel, KY_CONN_ALL_CLIENTS, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&msg), sizeof msg));
             w.told = msg;
@@ -2037,7 +2018,7 @@ struct Draconix {
                 pet_walkers.erase(pet_walkers.begin() + long(i));
                 continue;
             }
-            if (info.entity_type != dragon::kEntityTypeDragon) {
+            if (!kinds::is_pet(kind_of(info))) {
                 pet_release(i, h);
                 continue;
             }
@@ -2363,7 +2344,7 @@ struct Draconix {
             return false;
         }
         KyubuSpawn s = {};
-        s.entity_type = dragon::egg::kEntityType;
+        s.kind = kinds::id_of(kinds::egg_of(req.variant ? 1 : 0));
         s.hostile_type = dragon::egg::kHostileType;
         s.behavior = KY_SPAWN_STILL;
         s.level = 1;
@@ -2372,11 +2353,10 @@ struct Draconix {
         s.body_yaw = req.yaw;
         KyubuCreature c = 0;
         KyubuResult r = m.creature_spawn(s, c);
-        KyubuResult fr = KY_OK, br = KY_OK;
+        KyubuResult fr = KY_OK;
         if (r == KY_OK) fr = m.creature_set_flags(c, KY_CREATURE_UNSTOPPABLE);
-        if (r == KY_OK) br = m.creature_box_set(c, dragon::egg::kBox);
-        m.info("draconix: place %s egg at %.1f %.1f %.1f -> spawn %d flags %d box %d", req.variant ? "black" : "red", double(s.pos[0]) / 65536.0,
-               double(s.pos[1]) / 65536.0, double(s.pos[2]) / 65536.0, int(r), int(fr), int(br));
+        m.info("draconix: place %s egg at %.1f %.1f %.1f -> spawn %d flags %d", req.variant ? "black" : "red", double(s.pos[0]) / 65536.0,
+               double(s.pos[1]) / 65536.0, double(s.pos[2]) / 65536.0, int(r), int(fr));
         if (r != KY_OK) return false;
         EggWalker e;
         e.h = c;
@@ -2440,8 +2420,7 @@ struct Draconix {
                 // Of two players side by side the nearest one need not be the one who placed it, so the connection decides.
                 e.placer = e.reply_to >= 2 ? e.reply_to - 1 : nearest_player_id(info.pos);
                 m.info("draconix: egg %lld in the map, hp %.1f", (long long)e.id, double(e.full));
-                if (e.reply_to >= 0) egg_send(dragon::egg::Placed, e, uint32_t(e.reply_to), true);
-                egg_send(dragon::egg::Placed, e, KY_CONN_ALL_CLIENTS, false);   // the placer's client ignores the second telling
+                if (e.reply_to >= 0) egg_send(dragon::egg::Placed, e, uint32_t(e.reply_to), true);   // the placer's: it is theirs
                 ++i;
                 continue;
             }
@@ -2483,16 +2462,14 @@ struct Draconix {
         uint8_t variant = 0;
         bool mine = false;
         bool broken = false;
-        int attach_frames = 0;
-        bool attached = false;
+        int unseen_frames = 0;   // told as the placer's before the creature reached this World
+        bool seen = false;
         dragon::egg::WobbleClock clock;
     };
     std::vector<ClientEgg> client_eggs;
     dragon::egg::Out eggs_out;     // the eggs of this player not broken yet
     int egg_placing = 0;           // orders sent, not yet answered
     int egg_placing_frames = 0;
-    KyubuBody egg_body[2] = {0, 0};
-    uint32_t egg_body_slot[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};
     EmFlakesApi* flakes = nullptr;
     bool flakes_asked = false;
     dragon::egg::Book egg_book;    // the eggs owed back, by character name (kept in the mod's data folder)
@@ -2632,7 +2609,13 @@ struct Draconix {
         if (msg.breaker != me || me == 0) return;
         KyubuCreature p = 0;
         if (m.creature_player(p) != KY_OK) return;
-        const dragon::egg::Item it = dragon::egg::pet_item_of(msg.variant);
+        refresh_numbers();
+        const uint32_t type = numbers.of(kinds::pet_of(msg.variant ? 1 : 0));
+        if (!type) {
+            m.warn("draconix: this world has no creature type for the dragon pet: no pet is equipped");
+            return;
+        }
+        const dragon::egg::Item it = dragon::egg::pet_item_of(msg.variant, type);
         KyubuItem item = {};
         item.size = sizeof item;
         item.type = it.type;
@@ -2665,26 +2648,14 @@ struct Draconix {
                     continue;
                 }
                 const double dx = double(info.pos[0] - h.msg.pos[0]) / 65536.0, dy = double(info.pos[1] - h.msg.pos[1]) / 65536.0;
-                if (info.entity_type != dragon::kEntityTypeDragon || info.hostile_type != 5 || info.hp <= 0.0f || dx * dx + dy * dy > 64.0) {
-                    ++i;
-                    continue;
-                }
                 const uint8_t v = h.msg.variant ? 1 : 0;
-                const int ready = body_state(pet_body(v));
-                if (ready > 0) {   // its body is still being made
+                if (kind_of(info) != kinds::pet_of(v) || info.hostile_type != 5 || info.hp <= 0.0f || dx * dx + dy * dy > 64.0) {
                     ++i;
                     continue;
                 }
-                if (ready < 0) {
-                    m.warn("draconix: the dragon body cannot be made: the hatched pet has none");
-                    client_hatches.erase(client_hatches.begin() + long(i));
-                    continue;
-                }
-                // A hatched pet is level 1 (the item the hatch equips). The creature's own level can still be the old pet's or the owner's at this
-                // moment, which would give the hatchling the old dragon's size for the wake-up: size it by the item's level.
-                KyubuResult r = m.creature_body_attach(c, body[pet_body(v)], dragon::pet::scale_at(dragon::egg::pet_item_of(v).level, tuning.pet_scale));
+                // The pet kind's body is on already, at the size of level 1, which a hatched pet is.
+                KyubuResult r = m.creature_body_fill(c, kBodyFill);
                 if (r == KY_OK) set_pet_head(pid, v);
-                if (r == KY_OK) m.creature_body_fill(c, kBodyFill);
                 if (r == KY_OK) r = m.creature_body_play(c, "hatch", 0, 0, 0);
                 m.info("draconix: %s body on the hatched dragon pet %lld, hatch (%d ms) -> %d", v ? "black" : "red", (long long)pid, hatch_clip_ms, int(r));
                 if (r != KY_OK) {
@@ -2701,8 +2672,7 @@ struct Draconix {
             st.size = sizeof st;
             KyubuBodyMarker marks[1] = {};
             uint32_t nmarks = 0;
-            if (m.creature_find(h.pet, c) == KY_OK && m.creature_get(c, info) == KY_OK && info.entity_type != dragon::kEntityTypeDragon) {   // swapped during the wake-up
-                m.creature_body_attach(c, 0, 0.0f);
+            if (m.creature_find(h.pet, c) == KY_OK && m.creature_get(c, info) == KY_OK && !kinds::is_pet(kind_of(info))) {   // swapped during the wake-up
                 client_hatches.erase(client_hatches.begin() + long(i));
                 continue;
             }
@@ -2720,10 +2690,11 @@ struct Draconix {
         }
     }
 
-    // ---- the pet's body and clips, client side. Every Dragon pet in this World (the creature a player's pet_id names, hostile
-    // type 5, entity type 101) wears the dragon body at pet_scale, the colour of its owner's pet item (material 1: black). The loader drops a body
-    // with its creature's death, so a pet with hp and no body gets it again (the 20 s return, a rebuild). The walk clips follow the pick the server
-    // side tells on `draconix:pet`, as the boss's do (state.hpp); the hatch (hatch_frame) has its pet until it ends.
+    // ---- the pet's body and clips, client side. Every creature of a pet kind that a player's pet_id or its own owner names is one of
+    // these. The loader puts the kind's body on it, at the size of level 1; the mod puts on the body of the pet's level in its place.
+    // The loader drops a body with its creature's death, so a pet with hp and no body gets it again (the 20 s return, a rebuild). The
+    // walk clips follow the pick the server side tells on `draconix:pet`, as the boss's do (state.hpp); the hatch (hatch_frame) has its
+    // pet until it ends.
     struct ClientPet {
         int64_t id = 0, owner = 0;
         uint8_t variant = 0;
@@ -2766,8 +2737,8 @@ struct Draconix {
         return false;
     }
 
-    // Each frame, so a new or swapped-in pet has its body and HUD head before it is drawn: the Dragon pets of the players of this World, and the
-    // colour of each owner's pet item.
+    // Each frame, so a new or swapped-in pet has its body's size and HUD head before it is drawn: the dragon pets of the players of this
+    // World. Their kind is their colour.
     //
     // The owner is the pet's `parent_owner` (the replicated CreatureData field, KyubuCreatureInfo.owner_id): it is what a joined
     // client has. The companion id the game keeps on the owner (+0x11C8, KyubuCreatureInfo.pet_id) is written by the World that
@@ -2778,26 +2749,26 @@ struct Draconix {
         std::vector<KyubuCreatureInfo> companions;
         for (const KyubuCreature c : creatures(1u << 5)) {
             KyubuCreatureInfo info = {};
-            if (m.creature_get(c, info) == KY_OK && info.entity_type == dragon::kEntityTypeDragon) companions.push_back(info);
+            if (m.creature_get(c, info) == KY_OK && kinds::is_pet(kind_of(info))) companions.push_back(info);
         }
         if (companions.empty()) return;   // this runs each frame
         for (const KyubuCreature oc : creatures(1u << 0)) {
             KyubuCreatureInfo oi = {};
             if (m.creature_get(oc, oi) != KY_OK) continue;
             const int64_t oid = oi.id;
-            int64_t pid = (oi.pet_id != 0 && oi.pet_id != oid) ? int64_t(oi.pet_id) : 0;
-            bool by_owner = false;
-            if (pid == 0 || std::none_of(companions.begin(), companions.end(), [pid](const KyubuCreatureInfo& c) { return c.id == pid; })) {
-                // Its companion id is not set here (a joined client): the pet says who owns it.
-                pid = 0;
+            const int64_t named = (oi.pet_id != 0 && oi.pet_id != oid) ? int64_t(oi.pet_id) : 0;
+            const KyubuCreatureInfo* pet = nullptr;
+            for (const KyubuCreatureInfo& c : companions)
+                if (c.id == named) pet = &c;
+            const bool by_owner = pet == nullptr;
+            if (!pet)   // Its companion id is not set here (a joined client): the pet says who owns it.
                 for (const KyubuCreatureInfo& c : companions)
                     if (c.owner_id == oid) {
-                        pid = c.id;
-                        by_owner = true;
+                        pet = &c;
                         break;
                     }
-                if (pid == 0) continue;
-            }
+            if (!pet) continue;
+            const int64_t pid = pet->id;
             ClientPet* p = nullptr;
             for (ClientPet& q : client_pets)
                 if (q.id == pid) p = &q;
@@ -2807,17 +2778,11 @@ struct Draconix {
                 client_pets.emplace_back();
                 p = &client_pets.back();
                 p->id = pid;
-                p->variant = 255;
             }
             if (fresh && by_owner)
                 m.info("draconix: dragon pet %lld is player %lld's (by its owner; no companion id on this side)", (long long)pid, (long long)oid);
             p->owner = oid;
-            KyubuItem item = {};
-            item.size = sizeof item;
-            if (m.creature_pet_item_get(oc, &item) == KY_OK && dragon::egg::is_dragon_pet_item(int(item.type), int(item.sub_type)))
-                p->variant = dragon::pet::colour_of_material(int(item.material));
-            else if (p->variant == 255)
-                p->variant = 0;
+            p->variant = kinds::variant_of(kind_of(*pet));
         }
     }
 
@@ -3178,7 +3143,7 @@ struct Draconix {
         if (!c && q->pet_id != 0) self->m.creature_find(q->pet_id, c);
         if (!c) return 0;
         KyubuCreatureInfo i = {};
-        if (self->m.creature_get(c, i) != KY_OK || i.entity_type != dragon::kEntityTypeDragon) return 0;
+        if (self->m.creature_get(c, i) != KY_OK || !kinds::is_pet(self->kind_of(i))) return 0;
         if (q->pet_id != 0) self->ride_pet_id = q->pet_id;
         else self->ride_pet_id = i.id;
         return dragon::pet::may_ride(i.level, self->tuning.ride_level) ? 1 : 0;
@@ -3243,7 +3208,7 @@ struct Draconix {
         KyubuCreatureInfo pi = {};
         const bool have_pet = info.pet_id != 0 && info.pet_id != info.id && m.creature_find(info.pet_id, pet) == KY_OK &&
                               m.creature_get(pet, pi) == KY_OK;
-        const bool on_dragon = riding && have_pet && pi.entity_type == uint32_t(dragon::kEntityTypeDragon);
+        const bool on_dragon = riding && have_pet && kinds::is_pet(kind_of(pi));
         if (riding != was) {
             if (!riding) m.info("draconix: the player got off the pet");
             else if (on_dragon) m.info("draconix: the player rides the Dragon pet");
@@ -3342,10 +3307,9 @@ struct Draconix {
             KyubuCreature c = 0;
             KyubuCreatureInfo info = {};
             const bool exists = m.creature_find(p.id, c) == KY_OK && m.creature_get(c, info) == KY_OK;
-            if (!exists || info.entity_type != dragon::kEntityTypeDragon) {   // unequipped, the World left, or swapped to another pet under the same id
-                if (exists) {
-                    const KyubuResult r = m.creature_body_attach(c, 0, 0.0f);
-                    m.info("draconix: pet %lld is no longer a dragon: body removed -> %d", (long long)p.id, int(r));
+            if (!exists || !kinds::is_pet(kind_of(info))) {   // unequipped, the World left, or swapped to another pet under the same id
+                if (exists) {   // the loader ends the body with the type
+                    m.info("draconix: pet %lld is no longer a dragon: body removed", (long long)p.id);
                 } else {
                     m.info("draconix: dragon pet %lld left this World (its owner left, or it went out of reach)", (long long)p.id);
                 }
@@ -3364,7 +3328,6 @@ struct Draconix {
             KyubuBodyMarker marks[8] = {};
             uint32_t nmarks = 0;
             const bool has_body = m.creature_body_read(c, &st, marks, 8, &nmarks) == KY_OK && st.clip >= 0 && st.clip < kClipCount;
-            if (p.variant > 1) continue;   // the owner's item is not known yet
             set_pet_head(p.id, p.variant);
             if (!(info.hp > 0.0f)) {   // dead: the loader bursts the body and keeps it hidden; the 20 s return needs a new one
                 p.need_body = true;
@@ -3373,18 +3336,7 @@ struct Draconix {
             const int tier = dragon::pet::tier_of(info.level);
             p.scale = dragon::pet::scale_at(info.level, tuning.pet_scale);
             const uint8_t want_body = pet_body_at(p.variant, info.level);   // from level 80 the boss's full-detail body
-            if (has_body && p.body_variant < 0 && !p.need_body) {   // the hatch put this body on
-                p.body_variant = int(p.variant);
-                p.body_tier = tier;
-                p.body_index = int(pet_body(p.variant));
-            }
             if (p.need_body || !has_body || p.body_variant != int(p.variant) || p.body_tier != tier || p.body_index != int(want_body)) {
-                const int ready = body_state(want_body);
-                if (ready > 0) continue;   // its body is still being made
-                if (ready < 0) {
-                    if (p.frames++ % 600 == 0) m.warn("draconix: the dragon body cannot be made: a dragon pet stays without one");
-                    continue;
-                }
                 KyubuResult r = m.creature_body_attach(c, body[want_body], p.scale);
                 if (r == KY_OK) m.creature_body_fill(c, kBodyFill);
                 if (r == KY_OK) r = m.creature_body_play(c, "idle", 0, KY_BODY_LOOP, 0);
@@ -3541,30 +3493,6 @@ struct Draconix {
         return 1;
     }
 
-    // The one-piece body of an egg colour, made when it is first needed (0 when its model is not loaded yet).
-    KyubuBody egg_body_for(uint8_t v) {
-        const uint32_t slot = m.model_slot(v ? dragon::egg::kModelBlack : dragon::egg::kModelRed);
-        if (slot == 0xFFFFFFFFu) return 0;
-        if (egg_body[v] && egg_body_slot[v] == slot) return egg_body[v];
-        const std::string rig = dragon::egg::rig_text(v ? dragon::egg::kFileBlack : dragon::egg::kFileRed);
-        const KyubuBodyPiece piece = {"egg_m", slot};
-        const KyubuBodyClip clip = {"still", dragon::egg::clip_text()};
-        KyubuBodyDesc d = {};
-        d.name = v ? "black_dragon_egg" : "dragon_egg";
-        d.rig_text = rig.c_str();
-        d.piece_count = 1;
-        d.pieces = &piece;
-        d.clip_count = 1;
-        d.clips = &clip;
-        char why[512] = {};
-        KyubuBody out = 0;
-        const KyubuResult r = m.body_define(d, &out, why, sizeof why);
-        m.info("draconix: body_define %s -> %d %s", d.name, int(r), why);
-        egg_body[v] = r == KY_OK ? out : 0;
-        egg_body_slot[v] = slot;
-        return egg_body[v];
-    }
-
     void flakes_spawn(const KyubuCreatureInfo& at, uint8_t variant, const dragon::egg::FlakeShape& shape, uint32_t seed, float floor_below = dragon::egg::kBox[2] * 0.5f,
                       float spread = 0.6f, float height = 0.8f) {
         if (!flakes_asked) {
@@ -3698,13 +3626,33 @@ struct Draconix {
         egg_book_save();
     }
 
-    // Every frame (client side): the news, the bodies of new eggs, the wobble, the eggs that left unbroken, the book.
+    // The eggs of this World: their kind says what they are. A new one gets the body's ambient light.
+    void eggs_scan() {
+        for (const KyubuCreature c : creatures(1u << dragon::egg::kHostileType)) {
+            KyubuCreatureInfo info = {};
+            if (m.creature_get(c, info) != KY_OK || !kinds::is_egg(kind_of(info)) || !(info.hp > 0.0f)) continue;
+            ClientEgg* e = client_egg(info.id);
+            if (e && e->seen) continue;
+            if (!e) {
+                client_eggs.push_back({});
+                e = &client_eggs.back();
+                e->id = info.id;
+            }
+            e->variant = kinds::variant_of(kind_of(info));
+            e->seen = true;
+            const KyubuResult r = m.creature_body_fill(c, kBodyFill);
+            m.info("draconix: egg %lld body on (%s) -> %d", (long long)e->id, e->variant ? "black" : "red", int(r));
+        }
+    }
+
+    // Every frame (client side): the news, the new eggs, the wobble, the eggs that left unbroken, the book.
     void egg_frame(double dt) {
         std::vector<dragon::egg::EggMsg> inbox;
         {
             std::lock_guard<std::mutex> lock(egg_mu);
             inbox.swap(egg_inbox);
         }
+        eggs_scan();
         for (const dragon::egg::EggMsg& msg : inbox) egg_news(msg);
         std::vector<dragon::egg::HatchMsg> hatch_msgs;
         {
@@ -3719,7 +3667,7 @@ struct Draconix {
             KyubuCreature c = 0;
             KyubuCreatureInfo info = {};
             if (m.creature_find(e.id, c) != KY_OK || m.creature_get(c, info) != KY_OK) {
-                if (e.attached || ++e.attach_frames > 1800) {   // gone, or never seen in this world (about 30 s)
+                if (e.seen || ++e.unseen_frames > 1800) {   // gone, or never seen in this world (about 30 s)
                     client_eggs.erase(client_eggs.begin() + long(i));
                     continue;
                 }
@@ -3727,16 +3675,7 @@ struct Draconix {
                 continue;
             }
             ++i;
-            if (!e.attached) {
-                const KyubuBody b = egg_body_for(e.variant);
-                if (!b) continue;
-                KyubuResult r = m.creature_body_attach(c, b, dragon::egg::kBlocksPerVoxel);
-                if (r == KY_OK) m.creature_body_fill(c, kBodyFill);
-                if (r == KY_OK) r = m.creature_body_play(c, "still", 0, KY_BODY_LOOP, 0);
-                m.info("draconix: egg %lld body on (%s) -> %d", (long long)e.id, e.variant ? "black" : "red", int(r));
-                e.attached = r == KY_OK;
-                continue;
-            }
+            if (!e.seen) continue;   // eggs_scan takes it when it is an egg
             if (e.broken) continue;
             const float deg = e.clock.step(tuning_wobble(), float(dt));
             const float v[3] = {0.0f, deg, 0.0f};
@@ -3746,7 +3685,7 @@ struct Draconix {
         eggs_out.prune([this](int64_t id) {   // an egg this side has not seen yet (a joined client) is not lost
                            KyubuCreature c = 0;
                            const ClientEgg* ce = client_egg(id);
-                           return m.creature_find(id, c) == KY_OK || (ce && !ce->attached);
+                           return m.creature_find(id, c) == KY_OK || (ce && !ce->seen);
                        },
                        [this](const dragon::egg::Out::Egg& e) { egg_give_back(e.variant, e.owner, "it left the world unbroken"); });
         egg_book_given_step();
@@ -3777,10 +3716,8 @@ struct Draconix {
                 if (a[0] == d.anchor[0] && a[1] == d.anchor[1] && a[2] == d.anchor[2]) return;
             natural_anchors.push_back({d.anchor[0], d.anchor[1], d.anchor[2]});
         }
-        KyubuWorldgenSite site = {};
-        site.size = sizeof site;
-        int level = 1;
-        if (m.worldgen_site(&site) == KY_OK && site.cell_level > 0) level = site.cell_level;
+        // the claimed dungeon's level: the dragon's room can be in a zone beside the dungeon's, whose map cell has none
+        const int level = d.level > 0 ? d.level : 1;
         NaturalDragon n;
         n.req.variant = uint8_t(p.black ? dragon::Variant::Black : dragon::Variant::Red);
         n.req.level = level;
@@ -3820,7 +3757,7 @@ struct Draconix {
             }
             const double dist = nearest_player(n.req.pos);
             if (dist < 0.0 || dist > kNaturalNear) continue;
-            if (spawn_dragon(n.req, int64_t(KY_CONN_ALL_CLIENTS))) {
+            if (spawn_dragon(n.req)) {
                 n.live = true;
                 n.tries = 0;
                 walkers.back().den = int(i);
@@ -4219,7 +4156,7 @@ struct Draconix {
             print_to(print, ctx, r == KY_OK ? std::string(variant ? "gave a black dragon egg" : "gave a red dragon egg") : "cannot give the egg (" + std::to_string(int(r)) + ")");
             return;
         }
-        for (const char* word : {"walk", "gallop", "back", "stop", "brain", "only", "hurt", "egg"})
+        for (const char* word : {"walk", "gallop", "back", "stop", "state", "brain", "only", "hurt", "egg"})
             if (a.rfind(word, 0) == 0) {
                 self->walk_command(a, print, ctx);
                 return;
@@ -4307,6 +4244,9 @@ struct Draconix {
         dragon::WalkRequest w = {};
         if (a.rfind("stop", 0) == 0) {
             w.what = dragon::WalkRequest::Stop;
+        } else if (a.rfind("state", 0) == 0) {   // `dragon state hold|send`: whether the clients are told the clips
+            w.what = dragon::WalkRequest::State;
+            w.reserved[0] = a.find("hold") != std::string::npos ? 1 : 0;
         } else if (a.rfind("brain", 0) == 0) {
             w.what = dragon::WalkRequest::Brain;
             w.reserved[0] = a.find("off") == std::string::npos ? 1 : 0;
@@ -4361,7 +4301,7 @@ struct Draconix {
                 d.has_state = true;
                 return;
             }
-        for (state::StateMsg& t : self->told)   // told before the body is on: kept for attach_pending
+        for (state::StateMsg& t : self->told)   // a dragon not seen here yet: dragons_scan takes it
             if (t.id == msg.id) {
                 t = msg;
                 return;
@@ -4453,70 +4393,34 @@ struct Draconix {
         }
     }
 
-    static void KYUBU_CALL on_spawned(uint32_t, const uint8_t* data, uint32_t len, void* user) {
-        auto* self = static_cast<Draconix*>(user);
-        dragon::SpawnReply rep = {};
-        if (len < sizeof rep) return;
-        std::memcpy(&rep, data, sizeof rep);
-        if (!rep.ok) {
-            self->m.warn("draconix: the server side did not spawn the dragon");
-            return;
-        }
-        for (ClientDragon& d : self->dragons)   // a den's dragon is announced again every second
-            if (d.id == rep.id) {
-                if (rep.full_hp > d.full_hp) d.full_hp = rep.full_hp;
-                return;
-            }
-        for (Pending& p : self->pending)
-            if (p.id == rep.id) {
-                if (rep.full_hp > p.full_hp) p.full_hp = rep.full_hp;
-                return;
-            }
-        Pending np{rep.id, rep.variant};
-        np.full_hp = rep.full_hp;
-        self->pending.push_back(np);
-        self->m.info("draconix: %s %lld spawned, waiting for it in this World", rep.variant ? "black dragon" : "dragon", (long long)rep.id);
-    }
-
-    void attach_pending() {
-        for (size_t i = 0; i < pending.size();) {
-            const uint8_t variant = pending[i].variant == uint8_t(dragon::Variant::Black) ? 1 : 0;
-            KyubuCreature c = 0;
-            const int ready = body_state(boss_body(variant));
-            if (ready > 0) {   // its body is still being made: the wait does not count against the dragon
-                ++i;
-                continue;
-            }
-            if (ready < 0 || m.creature_find(pending[i].id, c) != KY_OK) {
-                if (++pending[i].frames >= kPendingFrames) pending.erase(pending.begin() + long(i));   // a late announcement of a dragon now gone
-                else ++i;
-                continue;
-            }
-            KyubuCreatureInfo seen = {};
-            if (m.creature_get(c, seen) != KY_OK || seen.entity_type != dragon::kEntityTypeDragon) {   // its id went to another creature
-                pending.erase(pending.begin() + long(i));
-                continue;
-            }
-            KyubuResult r = m.creature_body_attach(c, body[boss_body(variant)], tuning.scale);
-            if (r == KY_OK) m.creature_body_fill(c, kBodyFill);   // an older loader has none: the body keeps the game's lighting
-            if (r == KY_OK) r = m.creature_body_play(c, "sleep", 0, KY_BODY_LOOP, 0);
-            m.info("draconix: %s body on dragon %lld, sleeping -> %d", variant ? "black" : "red", (long long)pending[i].id, int(r));
-            if (r == KY_OK) {
-                ClientDragon d;
-                d.id = pending[i].id;
-                d.variant = variant;
-                d.full_hp = pending[i].full_hp;
-                d.hp_most = pending[i].full_hp;
-                for (size_t k = 0; k < told.size(); ++k)
-                    if (told[k].id == d.id) {
-                        d.st = told[k];
-                        d.has_state = true;
-                        told.erase(told.begin() + long(k));
-                        break;
-                    }
-                dragons.push_back(d);
-            }
-            pending.erase(pending.begin() + long(i));
+    // Each frame: the dragons of this World that are not listed yet. Their kind says what they are, and the loader has drawn the kind's
+    // body, asleep, from the first frame; the mod adds the ambient light and takes the state the server side tells.
+    void dragons_scan() {
+        for (const KyubuCreature c : creatures(1u << 1)) {
+            KyubuCreatureInfo info = {};
+            if (m.creature_get(c, info) != KY_OK || !kinds::is_boss(kind_of(info)) || !(info.hp > 0.0f)) continue;
+            if (std::any_of(dragons.begin(), dragons.end(), [&](const ClientDragon& d) { return d.id == info.id; })) continue;
+            ClientDragon d;
+            d.id = info.id;
+            d.h = c;
+            d.variant = kinds::variant_of(kind_of(info));
+            d.full_hp = info.max_hp;
+            for (size_t k = 0; k < told.size(); ++k)
+                if (told[k].id == d.id) {
+                    d.st = told[k];
+                    d.has_state = true;
+                    told.erase(told.begin() + long(k));
+                    break;
+                }
+            const KyubuResult r = m.creature_body_fill(c, kBodyFill);
+            KyubuBodyState st = {};
+            st.size = sizeof st;
+            KyubuBodyMarker marks[1] = {};
+            uint32_t nmarks = 0;
+            const bool read = m.creature_body_read(c, &st, marks, 1, &nmarks) == KY_OK && st.clip >= 0 && st.clip < kClipCount;
+            m.info("draconix: %s body on dragon %lld, clip %s, state %s, full hp %.1f -> %d", d.variant ? "black" : "red", (long long)d.id,
+                   read ? kClips[st.clip] : "(none)", d.has_state ? "told" : "not told yet", double(d.full_hp), int(r));
+            dragons.push_back(d);
         }
     }
 
@@ -4551,6 +4455,14 @@ struct Draconix {
         return m.creature_state_set(c, &w);
     }
 
+    std::string kind_name(uint32_t type) const {
+        KyubuCreatureKind k = {};
+        k.size = sizeof k;
+        for (uint32_t i = 0; m.creature_kind_list(i, k) == KY_OK; ++i)
+            if (k.number == type) return k.name;
+        return "";
+    }
+
     std::string name_of(KyubuCreature c) const {
         char name[17] = {};
         if (m.creature_name_get(c, name, sizeof name) != KY_OK) return "";
@@ -4582,29 +4494,21 @@ struct Draconix {
             ClientDragon& d = dragons[i];
             KyubuCreature c = 0;
             KyubuCreatureInfo info = {};
-            if (m.creature_find(d.id, c) != KY_OK || m.creature_get(c, info) != KY_OK) {
+            if (m.creature_find(d.id, c) != KY_OK || m.creature_get(c, info) != KY_OK || c != d.h) {
                 health_bar.remove(d.bar);
                 if (d.seen) gone_at = {d.px, d.py, 1.0};   // `dragon tp to` after a kill: the egg drops there
-                // Gone from this side's World is not always dead: the game drops a creature that is out of reach (the leap takes it high up) and makes
-                // it again when it is back, and the new one wears nothing until the body is on. Waiting for it here puts the body on in the frame it
-                // is back (the server side's announcement comes up to a second later: the vanilla Dragon showed meanwhile), with the full hp it was
-                // at (the bar's full is not the hp the new copy shows first).
-                bool waiting = false;
-                for (const Pending& p : pending)
-                    if (p.id == d.id) waiting = true;
-                if (!waiting && d.seen) {
-                    Pending np{d.id, d.variant};
-                    np.full_hp = std::max(d.full_hp, d.hp_most);
-                    pending.push_back(np);
-                }
+                // Gone from this side's World is not always dead: the game drops a creature that is out of reach (the leap takes it high
+                // up) and makes it again when it is back. dragons_scan takes it again then.
                 dragons.erase(dragons.begin() + long(i));   // gone (killed, or out of the world)
                 continue;
             }
             ++i;
-            if (!d.name_logged) {   // the own-name line the server side wrote, once it reaches this client
-                const std::string name = name_of(c);
+            d.full_hp = info.max_hp;
+            if (!d.name_logged) {   // the kind's name, which the loader writes on its plate, as this client reads it
+                const std::string name = kind_name(info.entity_type);
                 d.name_wait_s += float(dt);
-                if (!name.empty() || d.name_wait_s >= 5.0f) {   // after 5 s, what is there (an empty name: the game's own plate)
+                // with the server side's first state, which follows its raised hp; after 5 s, whatever has arrived
+                if (d.has_state || d.name_wait_s >= 5.0f) {
                     d.name_logged = true;
                     m.info("draconix: dragon %lld's plate name on this client: %s, hp %.1f (read)", (long long)d.id, name.empty() ? "(none)" : name.c_str(),
                            double(info.hp));
@@ -4802,10 +4706,8 @@ struct Draconix {
     }
 
     // ---- server
-    // Makes a sleeping dragon at req's place and queues it for tick, which then tells `connection` its id once the creature is in the
-    // map. -1 tells nobody at once. Every client then hears of it each kAnnounceS and gets its state, whoever asked for it.
-    // False when the game refused the spawn.
-    bool spawn_dragon(const dragon::SpawnRequest& req, int64_t connection) {
+    // Makes a sleeping dragon at req's place and queues it for tick. False when the game refused the spawn.
+    bool spawn_dragon(const dragon::SpawnRequest& req) {
         if (!posed) {   // no rig, no hit volumes: the brain would run a dragon that hurts nobody (load_pose logged the cause)
             m.error("draconix: no dragon made: the body was not loaded (%s)", poser.error.c_str());
             return false;
@@ -4815,7 +4717,7 @@ struct Draconix {
         int32_t den_zone[2] = {-1, -1};
         den_room_of(req, w, den_zone);   // the den first: a den's dragon is the target of its site's dungeon quest
         KyubuSpawn s = {};
-        s.entity_type = dragon::kEntityTypeDragon;
+        s.kind = kinds::id_of(kinds::boss_of(req.variant));
         s.hostile_type = 1;
         s.behavior = KY_SPAWN_STILL;
         s.level = req.level < 1 ? 1 : req.level;
@@ -4843,10 +4745,9 @@ struct Draconix {
         if (r != KY_OK) return false;   // the creature enters the map after this step: tick() tells the id then
         if (s.quest == KY_SPAWN_QUEST_DUNGEON) m.info("draconix: the dragon is the quest target of the den in zone %d %d", den_zone[0], den_zone[1]);
         w.h = c;
-        w.reply_to = connection;
         w.variant = req.variant;
         w.flags = KY_CREATURE_UNSTOPPABLE | KY_CREATURE_INVULNERABLE;
-        if (req.variant == uint8_t(dragon::Variant::Black)) {   // the name is written once it is placed
+        if (req.variant == uint8_t(dragon::Variant::Black)) {
             w.params.wake_players = req.wake_players ? int(req.wake_players) : tuning.black_wake_players;
             w.params.attack_speed = dragon::kBlackAttackSpeed;
             w.params.windup_mul = dragon::kBlackWindupHaste / dragon::kBlackHaste;
@@ -4899,14 +4800,13 @@ struct Draconix {
     static void KYUBU_CALL on_spawn_request(uint32_t connection, const uint8_t* data, uint32_t len, void* user) {
         auto* self = static_cast<Draconix*>(user);
         dragon::SpawnRequest req = {};
-        dragon::SpawnReply rep = {};
-        if (!self->dev_commands()) self->m.warn("draconix: spawn request from connection %u ignored: dev_commands is off", unsigned(connection));
-        else if (len >= sizeof req) {
-            std::memcpy(&req, data, sizeof req);
-            rep.variant = req.variant;
-            if (self->spawn_dragon(req, int64_t(connection))) return;
+        if (!self->dev_commands()) {
+            self->m.warn("draconix: spawn request from connection %u ignored: dev_commands is off", unsigned(connection));
+            return;
         }
-        self->m.send(kSpawnedChannel, connection, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&rep), sizeof rep));
+        if (len < sizeof req) return;
+        std::memcpy(&req, data, sizeof req);
+        if (!self->spawn_dragon(req)) self->m.warn("draconix: did not spawn the dragon connection %u asked for", unsigned(connection));
     }
 
     static void KYUBU_CALL on_walk_request(uint32_t connection, const uint8_t* data, uint32_t len, void* user) {
@@ -4918,6 +4818,11 @@ struct Draconix {
         dragon::WalkRequest w = {};
         if (len < sizeof w) return;
         std::memcpy(&w, data, sizeof w);
+        if (w.what == dragon::WalkRequest::State) {
+            self->hold_states = w.reserved[0] != 0;
+            self->m.info("draconix: states %s", self->hold_states ? "held back" : "sent");
+            return;
+        }
         if (w.what == dragon::WalkRequest::Brain) {
             self->manual = w.reserved[0] == 0;
             self->drive = Drive::None;
@@ -5249,6 +5154,7 @@ struct Draconix {
     // ---- server, every tick (single-player: after each game update)
     void tick(KyubuEvent& e) {
         if (!tick_seen) { tick_seen = true; m.info("draconix: first sim.tick, %zu dragon(s)", walkers.size()); }
+        refresh_numbers();
         double dt = 0.02;
         if (e.data && e.data_size >= sizeof(KyubuFrameData)) dt = dragon::walk::tick_dt(static_cast<KyubuFrameData*>(e.data)->dt);   // the loader gives milliseconds
         if (!walkers.empty() || !den_dragons.empty() || !natural_anchors_empty() || !egg_walkers.empty() || !hatches.empty() || !pet_walkers.empty()) read_players(dt);
@@ -5301,15 +5207,6 @@ struct Draconix {
                 m.info("draconix: dragon %lld level %d: damage stat %.0f", (long long)info.id, int(info.level), double(w.damage_stat));
                 // more hp: the game's full hp follows max_hp_multiplier, so the hp written above it is kept
                 const float mul = info.hp_multiplier;
-                {   // the hit and push box: the game's Dragon size is a lot smaller than this body
-                    const KyubuResult r = m.creature_box_set(w.h, dragon::walk::kBoxSize);
-                    m.info("draconix: dragon %lld box %.1f x %.1f x %.1f -> %d", (long long)info.id, double(dragon::walk::kBoxSize[0]),
-                           double(dragon::walk::kBoxSize[1]), double(dragon::walk::kBoxSize[2]), int(r));
-                }
-                if (w.variant == uint8_t(dragon::Variant::Black)) {   // the name plate's own-name line: "Black Dragon"
-                    const KyubuResult r = m.creature_name_set(w.h, dragon::display_name(w.variant));
-                    m.info("draconix: dragon %lld named %s -> %d", (long long)info.id, dragon::display_name(w.variant), int(r));
-                }
                 if (mul > 0.0f && mul < 1e6f && w.hp_mul != 1.0f && m.creature_hp_multiplier_set(w.h, mul * w.hp_mul) == KY_OK) {
                     const float hp2 = info.hp * w.hp_mul;
                     set_hp(w.h, hp2);
@@ -5320,25 +5217,12 @@ struct Draconix {
                 } else if (w.hp_mul != 1.0f) {
                     m.warn("draconix: dragon %lld hp not raised: multiplier %.2f, hp %.1f", (long long)info.id, double(mul), double(info.hp));
                 }
-                if (w.reply_to >= 0) {
-                    dragon::SpawnReply rep = {};
-                    rep.id = info.id;
-                    rep.variant = w.variant;
-                    rep.ok = 1;
-                    rep.full_hp = w.spawn_hp;
-                    m.send(kSpawnedChannel, uint32_t(w.reply_to), std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&rep), sizeof rep));
-                    m.info("draconix: dragon %lld in the map, lift %.2f, hp %.1f", (long long)info.id, w.walk.lift, w.spawn_hp);
-                    w.reply_to = -1;
+                {   // the box is the kind's (mod.toml); read back for the log
+                    KyubuCreatureState box = {};
+                    state_of(w.h, box);
+                    m.info("draconix: dragon %lld in the map, lift %.2f, hp %.1f, box %.1f x %.1f x %.1f", (long long)info.id, w.walk.lift, w.spawn_hp,
+                           double(box.box[0]), double(box.box[1]), double(box.box[2]));
                 }
-            }
-            if (w.walk.placed && (w.announce -= dt) <= 0.0) {   // every client hears of it, one that joined later too
-                w.announce = kAnnounceS;
-                dragon::SpawnReply rep = {};
-                rep.id = info.id;
-                rep.variant = w.variant;
-                rep.ok = 1;
-                rep.full_hp = w.spawn_hp;
-                m.send(kSpawnedChannel, KY_CONN_ALL_CLIENTS, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&rep), sizeof rep));
             }
             if (w.walk.placed && hurt > 0.0f && !players.empty() && w.brain.state == brain::State::Engaged && pending_hits.size() < 256) {
                 PendingHit h;
@@ -5580,7 +5464,7 @@ struct Draconix {
         msg.bites = w.bites;
         w.since_told += dt;
         const bool change = !w.told_any || state::changed(w.told, msg);
-        if (change || w.since_told >= state::kResendS) {
+        if (!hold_states && (change || w.since_told >= state::kResendS)) {
             m.send(state::kChannel, KY_CONN_ALL_CLIENTS,std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&msg), sizeof msg));
             if (change)
                 m.info("draconix: state %lld %s sub %d clip %s seq %u at %.0f ms target %lld at %.2f %.2f yaw %.1f speed %.2f", (long long)info.id,

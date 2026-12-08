@@ -33,7 +33,7 @@ Client + Server
 
 ## Requirements
 
-- [Kyubu](https://github.com/kyubumods/kyubu) 1.1.0 or newer
+- [Kyubu](https://github.com/kyubumods/kyubu) 1.1.1 or newer
 - EMTweaks (required)
 - BossBar (optional: the dragon's health bar)
 

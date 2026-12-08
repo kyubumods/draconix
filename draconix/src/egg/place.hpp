@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "../kinds.hpp"
 #include "egg.hpp"
 
 namespace dragon::egg {
@@ -15,8 +16,7 @@ namespace dragon::egg {
 constexpr const char* kPlaceChannel = "draconix:egg_place";   // client -> server: PlaceMsg
 constexpr const char* kStateChannel = "draconix:egg_state";   // server -> clients: EggMsg
 
-// The egg creature: the game's Egg entity (cube::EntityType 24), a target (hostile type 6) the players can hit, still.
-constexpr uint32_t kEntityType = 24;
+// The egg creature: a creature of an egg kind (kinds.hpp), a target (hostile type 6) the players can hit, still.
 constexpr uint8_t kHostileType = 6;
 // The hit box in blocks and the body's scale: the model is 24 voxels tall for 1.6 blocks. The rig lowers the shell by half its
 // height so that the creature's position (the centre of its box) is the shell's centre.
@@ -55,19 +55,19 @@ static_assert(sizeof(EggMsg) == 16, "EggMsg layout");
 // ---- the hatch
 constexpr const char* kHatchChannel = "draconix:egg_hatch";   // server -> clients: HatchMsg, when the egg breaks
 
-// The pet item a hatched egg gives: type 19 (a pet), the Dragon entity (101), the colour in `material` (0 red, 1 black), level 1, xp 0.
+// The pet item a hatched egg gives: type 19 (a pet), the pet kind's type number in `sub_type` (a world's, kinds.hpp), the colour
+// in `material` too (0 red, 1 black), level 1, xp 0. The loader names such an item by the kind.
 constexpr int kPetType = 19;
-constexpr int kPetSubType = 101;
-constexpr const char* kPetNameRed = "Red Dragon";     // the game writes "Pet: " before it
-constexpr const char* kPetNameBlack = "Black Dragon";
-inline Item pet_item_of(uint8_t variant) {
+inline Item pet_item_of(uint8_t variant, uint32_t type_number) {
     Item i;
     i.type = uint8_t(kPetType);
-    i.sub_type = uint8_t(kPetSubType);
+    i.sub_type = uint8_t(type_number);
     i.material = variant ? 1 : 0;
     return i;
 }
-inline bool is_dragon_pet_item(int type, int sub_type) { return type == kPetType && sub_type == kPetSubType; }
+inline bool is_dragon_pet_item(int type, int sub_type, const kinds::Numbers& numbers) {
+    return type == kPetType && sub_type > 0 && kinds::is_pet(numbers.kind(uint32_t(sub_type)));
+}
 
 // The server's news that the egg broke: who gets the pet and where the egg stood (its feet, world units; 65,536 to a block). 48 bytes.
 struct HatchMsg {

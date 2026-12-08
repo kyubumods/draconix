@@ -9,7 +9,6 @@
 
 namespace dragon {
 
-constexpr uint32_t kEntityTypeDragon = 101;   // cube::EntityType::DRAGON (mapping/types/creatures.toml)
 constexpr float kRedHpMultiplier = 15.0f;      // the hp the game gives its level, times this
 constexpr float kBlackHpMultiplier = 60.0f;    // 4 times the red's
 constexpr float kBlackDamageMultiplier = 1.3f;
@@ -25,8 +24,7 @@ constexpr float kFadeMs = 300.0f;              // cross-fade between the sleep a
 
 enum class Variant : uint8_t { Red = 0, Black = 1 };
 
-// The name the health bar shows; the black one's is also written into the creature's own name, which the game's name plate shows
-// above the race's ("Dragon").
+// The name the health bar shows (the creature's own name is its kind's, mod.toml).
 inline const char* display_name(uint8_t variant) { return variant == uint8_t(Variant::Black) ? "Black Dragon" : "Dragon"; }
 
 struct Tuning {
@@ -65,23 +63,12 @@ struct SpawnRequest {
 };
 static_assert(sizeof(SpawnRequest) == 40, "SpawnRequest layout");
 
-// The server side's reply: the spawned creature's game id, and the hp it is at full (a client's copy of the dragon can be made again
-// in the middle of a fight, and it must not take the hp it first sees for the full one: the health bar would read full).
-struct SpawnReply {
-    int64_t id;
-    uint8_t variant;
-    uint8_t ok;
-    uint8_t reserved[2];
-    float full_hp;
-};
-static_assert(sizeof(SpawnReply) == 16, "SpawnReply layout");
-
 // The client side's order to the server side, from `dragon walk|gallop dx dy`, `dragon back [blocks]` and `dragon stop` (for testing:
-// an order turns the brain off and every dragon obeys), `dragon brain on|off` (reserved[0]: 1 on) and `dragon only bite|flame|leap|all`
+// an order turns the brain off and every dragon obeys), `dragon brain on|off` (reserved[0]: 1 on), `dragon state hold|send` (reserved[0]: 1 hold) and `dragon only bite|flame|leap|all`
 // (reserved[0]: the brain::Attack, 0 for all), `dragon hurt [percent]` (back: the share of its full hp every awake dragon loses to a
 // hit of the first player's), `dragon egg [chance]` (back: the egg chance, 0 to 1). 24 bytes.
 struct WalkRequest {
-    enum What : uint8_t { Walk = 0, Stop = 1, Back = 2, Gallop = 3, Brain = 4, Only = 5, Hurt = 6, EggChance = 7 };
+    enum What : uint8_t { Walk = 0, Stop = 1, Back = 2, Gallop = 3, Brain = 4, Only = 5, Hurt = 6, EggChance = 7, State = 8 };
     double goal[2];     // Walk, Gallop: absolute blocks
     uint8_t what;
     uint8_t reserved[3];

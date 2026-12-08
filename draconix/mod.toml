@@ -1,8 +1,8 @@
 id = "draconix"
 name = "Draconix"
-version = "0.3.1"
+version = "0.4.0"
 authors = ["Penchev"]
-kyubu = "^1.6"
+kyubu = "^1.7"
 sides = ["client", "server"]
 gate = true
 description = "Delve into the exciting world of dragons."
@@ -12,3 +12,61 @@ emtweaks = "^0.1.4"
 
 [native]
 common = "bin/draconix.dll"
+
+# The creature types of the mod (src/kinds.hpp names them). `like` gives each the traits of the game's type: the dragons and the pets
+# the Dragon's boss rules and its combat stats (a bite's damage, the armor of an unarmored creature), the eggs the Egg's. The pets'
+# riding rule is the mod's own. A pet's box and scale are those of level 1: the mod writes them again as the pet grows.
+
+[[creature_kind]]
+id    = "dragon"
+name  = "Dragon"
+like  = "dragon"
+body  = "dark_dragon"
+size  = [10.0, 10.0, 9.0]
+scale = 0.126
+clip  = "sleep"
+
+[[creature_kind]]
+id    = "black_dragon"
+name  = "Black Dragon"
+like  = "dragon"
+body  = "black_dragon"
+size  = [10.0, 10.0, 9.0]
+scale = 0.126
+clip  = "sleep"
+
+[[creature_kind]]
+id    = "dragon_pet"
+name  = "Red Dragon"
+like  = "dragon"
+body  = "dragon_pet"
+size  = [1.2, 1.2, 1.13]
+scale = 0.0158
+clip  = "idle"
+
+[[creature_kind]]
+id    = "black_dragon_pet"
+name  = "Black Dragon"
+like  = "dragon"
+body  = "black_dragon_pet"
+size  = [1.2, 1.2, 1.13]
+scale = 0.0158
+clip  = "idle"
+
+[[creature_kind]]
+id    = "dragon_egg"
+name  = "Dragon Egg"
+like  = "egg"
+body  = "dragon_egg"
+size  = [1.2, 1.2, 1.6]
+scale = 0.066667
+clip  = "still"
+
+[[creature_kind]]
+id    = "black_dragon_egg"
+name  = "Dragon Egg"
+like  = "egg"
+body  = "black_dragon_egg"
+size  = [1.2, 1.2, 1.6]
+scale = 0.066667
+clip  = "still"

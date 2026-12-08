@@ -147,16 +147,24 @@ TEST_CASE("egg: the wire messages, the flakes and the body texts") {
 
 TEST_CASE("egg: the hatch message, the pet item and the clip length") {
     CHECK(sizeof(HatchMsg) == 48);
-    const Item red = pet_item_of(0), black = pet_item_of(1);
+    const Item red = pet_item_of(0, 160), black = pet_item_of(1, 161);
     CHECK(red.type == 19);
-    CHECK(red.sub_type == 101);
+    CHECK(red.sub_type == 160);
+    CHECK(black.sub_type == 161);
     CHECK(red.material == 0);
     CHECK(black.material == 1);
     CHECK(red.level == 1);
     CHECK(red.modifier == 0);   // xp 0
-    CHECK(is_dragon_pet_item(19, 101));
-    CHECK_FALSE(is_dragon_pet_item(19, 7));
-    CHECK_FALSE(is_dragon_pet_item(1, 101));
+    dragon::kinds::Numbers numbers;
+    numbers.n[size_t(dragon::kinds::Kind::Pet)] = 160;
+    numbers.n[size_t(dragon::kinds::Kind::BlackPet)] = 161;
+    numbers.n[size_t(dragon::kinds::Kind::Egg)] = 162;
+    CHECK(is_dragon_pet_item(19, 160, numbers));
+    CHECK(is_dragon_pet_item(19, 161, numbers));
+    CHECK_FALSE(is_dragon_pet_item(19, 162, numbers));
+    CHECK_FALSE(is_dragon_pet_item(19, 101, numbers));   // a pet of before the kinds stays the game's
+    CHECK_FALSE(is_dragon_pet_item(19, 7, numbers));
+    CHECK_FALSE(is_dragon_pet_item(1, 160, numbers));
     CHECK(clip_duration_ms("# hatch\nduration = 5500\nend = \"hold\"\n") == 5500);
     CHECK(clip_duration_ms("end = \"hold\"\n") == 0);
 }
